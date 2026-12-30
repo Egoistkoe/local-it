@@ -12,6 +12,32 @@ from app.config import REPORTS_DIR
 from app.db import execute, query_all, query_one, write_log
 
 
+def _asset_existing_cols() -> set:
+    rows = query_all(
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='assets'"
+    )
+    return {r["COLUMN_NAME"] for r in rows}
+
+
+ASSET_EXPORT_COLS = [
+    ("asset_tag", "固资号"),
+    ("serial_number", "序列号(SN)"),
+    ("name", "资产名称"),
+    ("category", "分类"),
+    ("brand", "品牌"),
+    ("model", "型号"),
+    ("status", "状态"),
+    ("employee_name", "领用人"),
+    ("department", "所属部门"),
+    ("location", "存放位置"),
+    ("purchase_date", "采购日期"),
+    ("purchase_cost", "采购金额"),
+    ("warranty_months", "保修(月)"),
+    ("specs", "配置规格"),
+    ("notes", "备注"),
+]
+
+
 def _asset_cf_defs() -> List[Dict[str, Any]]:
     try:
         return query_all("SELECT field_key, label FROM custom_field_defs WHERE scope='asset' ORDER BY sort_order ASC, id ASC")
@@ -139,18 +165,24 @@ def get_overview_stats() -> Dict[str, Any]:
             "recent_logs": recent_logs,
         }
 
-    total_row = query_one("SELECT COUNT(*) AS total, COALESCE(SUM(purchase_cost), 0) AS total_cost FROM assets") or {}
+    cols = _asset_existing_cols()
+    has_cost = "purchase_cost" in cols
+    cost_expr = "COALESCE(SUM(purchase_cost), 0)" if has_cost else "0"
+    total_row = query_one(f"SELECT COUNT(*) AS total, {cost_expr} AS total_cost FROM assets") or {}
     now = datetime.now()
     month_start = now.strftime("%Y-%m-01 00:00:00")
-    month_row = query_one("SELECT COUNT(*) AS cnt, COALESCE(SUM(purchase_cost), 0) AS cost FROM assets WHERE created_at >= %s", (month_start,)) or {}
-    by_status = query_all("SELECT IF(COALESCE(status, '')='', '未设定', status) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC")
-    by_category = query_all(
-        "SELECT IF(COALESCE(category, '')='', '未分类', category) AS name, COUNT(*) AS cnt, COALESCE(SUM(purchase_cost), 0) AS cost FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 12"
-    )
-    for r in by_category:
-        r["cost"] = round(float(r.get("cost") or 0), 2)
-    by_dept = query_all("SELECT IF(COALESCE(department, '')='', '未分配部门', department) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 10")
-    by_location = query_all("SELECT IF(COALESCE(location, '')='', '未填写位置', location) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 10")
+    month_row = query_one(f"SELECT COUNT(*) AS cnt, {cost_expr} AS cost FROM assets WHERE created_at >= %s", (month_start,)) or {}
+    by_status = query_all("SELECT IF(COALESCE(status, '')='', '未设定', status) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC") if "status" in cols else []
+    if "category" in cols:
+        by_category = query_all(
+            f"SELECT IF(COALESCE(category, '')='', '未分类', category) AS name, COUNT(*) AS cnt, {cost_expr} AS cost FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 12"
+        )
+        for r in by_category:
+            r["cost"] = round(float(r.get("cost") or 0), 2)
+    else:
+        by_category = []
+    by_dept = query_all("SELECT IF(COALESCE(department, '')='', '未分配部门', department) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 10") if "department" in cols else []
+    by_location = query_all("SELECT IF(COALESCE(location, '')='', '未填写位置', location) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 10") if "location" in cols else []
     return {
         "total_assets": int(total_row.get("total") or 0),
         "total_cost": round(float(total_row.get("total_cost") or 0), 2),
@@ -167,29 +199,17 @@ def get_overview_stats() -> Dict[str, Any]:
 
 
 def _assets_rows(where_sql: str = "", params: Optional[tuple] = None) -> List[Dict[str, Any]]:
-    sql = """
-        SELECT
-            asset_tag AS '固资号',
-            serial_number AS '序列号(SN)',
-            name AS '资产名称',
-            category AS '分类',
-            brand AS '品牌',
-            model AS '型号',
-            status AS '状态',
-            employee_name AS '领用人',
-            department AS '所属部门',
-            location AS '存放位置',
-            purchase_date AS '采购日期',
-            purchase_cost AS '采购金额',
-            warranty_months AS '保修(月)',
-            specs AS '配置规格',
-            notes AS '备注',
-            custom_fields_json,
-            DATE_FORMAT(last_checkout_at, '%%Y-%%m-%%d %%H:%%i') AS '最近领用时间',
-            DATE_FORMAT(last_checkin_at, '%%Y-%%m-%%d %%H:%%i') AS '最近归还时间',
-            DATE_FORMAT(created_at, '%%Y-%%m-%%d %%H:%%i') AS '录入时间'
-        FROM assets
-    """
+    cols = _asset_existing_cols()
+    select_parts = [f"`{c}` AS '{lbl}'" for c, lbl in ASSET_EXPORT_COLS if c in cols]
+    if "custom_fields_json" in cols:
+        select_parts.append("custom_fields_json")
+    if "last_checkout_at" in cols:
+        select_parts.append("DATE_FORMAT(last_checkout_at, '%%Y-%%m-%%d %%H:%%i') AS '最近领用时间'")
+    if "last_checkin_at" in cols:
+        select_parts.append("DATE_FORMAT(last_checkin_at, '%%Y-%%m-%%d %%H:%%i') AS '最近归还时间'")
+    if "created_at" in cols:
+        select_parts.append("DATE_FORMAT(created_at, '%%Y-%%m-%%d %%H:%%i') AS '录入时间'")
+    sql = f"SELECT {', '.join(select_parts)} FROM assets"
     if where_sql:
         sql += " WHERE " + where_sql
     sql += " ORDER BY id DESC"
@@ -377,11 +397,12 @@ def generate_report(report_type: str, year: Optional[int] = None, month: Optiona
         filepath = REPORTS_DIR / filename
 
         new_rows = _assets_rows("created_at BETWEEN %s AND %s", (start_dt, end_dt))
+        cost_trend_expr = "COALESCE(SUM(purchase_cost), 0)" if "purchase_cost" in _asset_existing_cols() else "0"
         trend_rows = query_all(
-            """
+            f"""
             SELECT DATE_FORMAT(created_at, '%%Y-%%m') AS '月份',
                    COUNT(*) AS '新增数量',
-                   COALESCE(SUM(purchase_cost), 0) AS '采购金额'
+                   {cost_trend_expr} AS '采购金额'
             FROM assets
             WHERE created_at BETWEEN %s AND %s
             GROUP BY DATE_FORMAT(created_at, '%%Y-%%m')
@@ -432,25 +453,31 @@ def generate_report(report_type: str, year: Optional[int] = None, month: Optiona
 
 
 def generate_import_template() -> bytes:
+    cols_existing = _asset_existing_cols()
     cf_defs = _asset_cf_defs()
-    cols = ["固资号", "序列号", "资产名称", "分类", "品牌", "型号", "状态", "领用人", "部门", "位置", "采购日期", "采购金额", "保修(月)", "配置规格", "备注"]
-    sample_row: Dict[str, Any] = {
-        "固资号": "FA2612000001",
-        "序列号": "PF3ABCDE",
-        "资产名称": "ThinkPad L14p",
-        "分类": "笔记本",
-        "品牌": "Lenovo",
-        "型号": "ThinkPad L14p",
-        "状态": "在库",
-        "领用人": "",
-        "部门": "IT部",
-        "位置": "无锡马山",
-        "采购日期": "2026-12-01",
-        "采购金额": 6500,
-        "保修(月)": 36,
-        "配置规格": "i7 / 32G / 1T",
-        "备注": "示例行，导入前可删除",
+    sample_defaults: Dict[str, Any] = {
+        "asset_tag": ("固资号", "FA2612000001"),
+        "serial_number": ("序列号(SN)", "PF3ABCDE"),
+        "name": ("资产名称", "ThinkPad L14p"),
+        "category": ("分类", "笔记本"),
+        "brand": ("品牌", "Lenovo"),
+        "model": ("型号", "ThinkPad L14p"),
+        "status": ("状态", "在库"),
+        "employee_name": ("领用人", ""),
+        "department": ("所属部门", "IT部"),
+        "location": ("存放位置", "无锡马山"),
+        "purchase_date": ("采购日期", "2026-12-01"),
+        "purchase_cost": ("采购金额", 6500),
+        "warranty_months": ("保修(月)", 36),
+        "specs": ("配置规格", "i7 / 32G / 1T"),
+        "notes": ("备注", "示例行，导入前可删除"),
     }
+    cols: List[str] = []
+    sample_row: Dict[str, Any] = {}
+    for col_key, (hdr, sample_v) in sample_defaults.items():
+        if col_key in cols_existing:
+            cols.append(hdr)
+            sample_row[hdr] = sample_v
     for d in cf_defs:
         cols.append(d["label"])
         sample_row[d["label"]] = ""
@@ -528,6 +555,13 @@ def import_assets_file(filename: str, content: bytes, operator: str) -> Dict[str
             if val != "":
                 row_cf[cf_key] = val
 
+        val_map: Dict[str, Any] = {
+            "asset_tag": tag, "serial_number": sn, "name": name, "category": cat,
+            "brand": brand, "model": model, "status": status, "employee_name": emp_name,
+            "department": dept, "location": loc, "purchase_date": p_date,
+            "purchase_cost": p_cost, "warranty_months": w_months, "specs": specs, "notes": notes,
+        }
+        active_cols = [c for c, _ in ASSET_EXPORT_COLS if c in _asset_existing_cols()]
         try:
             existing = query_one("SELECT id, custom_fields_json FROM assets WHERE asset_tag = %s", (tag,))
             if existing:
@@ -541,28 +575,21 @@ def import_assets_file(filename: str, content: bytes, operator: str) -> Dict[str
                         pass
                 merged_cf.update(row_cf)
                 cf_json = json.dumps(merged_cf, ensure_ascii=False)
+                upd_cols = [c for c in active_cols if c != "asset_tag"]
+                set_sql = ", ".join(f"`{c}`=%s" for c in upd_cols)
+                upd_vals = [val_map[c] for c in upd_cols] + [cf_json, existing["id"]]
                 execute(
-                    """
-                    UPDATE assets SET
-                        serial_number=%s, name=%s, category=%s, brand=%s, model=%s,
-                        status=%s, employee_name=%s, department=%s, location=%s,
-                        purchase_date=%s, purchase_cost=%s, warranty_months=%s,
-                        specs=%s, notes=%s, custom_fields_json=%s
-                    WHERE id=%s
-                    """,
-                    (sn, name, cat, brand, model, status, emp_name, dept, loc, p_date, p_cost, w_months, specs, notes, cf_json, existing["id"]),
+                    f"UPDATE assets SET {set_sql}, custom_fields_json=%s WHERE id=%s",
+                    tuple(upd_vals),
                 )
                 updated += 1
             else:
                 cf_json = json.dumps(row_cf, ensure_ascii=False)
-                aid = execute(
-                    """
-                    INSERT INTO assets
-                        (asset_tag, serial_number, name, category, brand, model, status, employee_name, department, location, purchase_date, purchase_cost, warranty_months, specs, notes, custom_fields_json)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (tag, sn, name, cat, brand, model, status, emp_name, dept, loc, p_date, p_cost, w_months, specs, notes, cf_json),
-                )
+                ins_cols = active_cols + ["custom_fields_json"]
+                col_sql = ", ".join(f"`{c}`" for c in ins_cols)
+                ph_sql = ", ".join(["%s"] * len(ins_cols))
+                ins_vals = [val_map[c] for c in active_cols] + [cf_json]
+                aid = execute(f"INSERT INTO assets ({col_sql}) VALUES ({ph_sql})", tuple(ins_vals))
                 created += 1
                 write_log(aid, tag, "批量导入", operator, emp_name, note=f"来源文件: {filename}")
         except Exception as exc:

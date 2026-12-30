@@ -407,7 +407,7 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
         try:
             a = query_one("SELECT id FROM assets WHERE asset_tag=%s", (tag,))
             if a:
-                execute("UPDATE assets SET status='已领用', employee_name=%s, updated_by=%s WHERE id=%s", (borrower, operator, a["id"]))
+                execute("UPDATE assets SET status='借用中', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s", (borrower, str(args.get("department") or "").strip(), operator, a["id"]))
         except Exception:
             pass
         write_log(lid, tag, "借用登记", operator, borrower, scope="asset", note="AI 助手登记借用")
@@ -416,26 +416,30 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
     if tool_name == "create_asset":
         if query_one("SELECT id FROM assets WHERE asset_tag=%s", (tag,)):
             return False, f"固资号 {tag} 已存在"
-        aid = execute(
-            """
-            INSERT INTO assets (asset_tag, serial_number, name, category, brand, model, status, department, location, purchase_cost, specs, notes)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                tag,
-                args.get("serial_number", ""),
-                args.get("name") or args.get("model") or tag,
-                args.get("category") or "笔记本",
-                args.get("brand", ""),
-                args.get("model", ""),
-                args.get("status") or "在库",
-                args.get("department", ""),
-                args.get("location", ""),
-                args.get("purchase_cost"),
-                args.get("specs", ""),
-                args.get("notes", ""),
-            ),
-        )
+        cols = set(existing_columns("assets"))
+        cand = {
+            "asset_tag": tag,
+            "serial_number": str(args.get("serial_number") or "").strip(),
+            "name": str(args.get("name") or args.get("model") or tag).strip(),
+            "category": str(args.get("category") or "笔记本").strip(),
+            "brand": str(args.get("brand") or "").strip(),
+            "model": str(args.get("model") or "").strip(),
+            "status": str(args.get("status") or "在库").strip(),
+            "department": str(args.get("department") or "").strip(),
+            "location": str(args.get("location") or "").strip(),
+            "purchase_cost": args.get("purchase_cost"),
+            "specs": str(args.get("specs") or "").strip(),
+            "notes": str(args.get("notes") or "").strip(),
+        }
+        ins_cols = [c for c in cand.keys() if c in cols]
+        ins_vals = [cand[c] for c in ins_cols]
+        if "custom_fields_json" in cols:
+            cf_obj = args.get("custom_fields") if isinstance(args.get("custom_fields"), dict) else {}
+            ins_cols.append("custom_fields_json")
+            ins_vals.append(json.dumps(cf_obj, ensure_ascii=False))
+        col_sql = ", ".join(quote_ident(c) for c in ins_cols)
+        ph_sql = ", ".join(["%s"] * len(ins_cols))
+        aid = execute(f"INSERT INTO assets ({col_sql}) VALUES ({ph_sql})", tuple(ins_vals))
         write_log(aid, tag, "入库", operator, after_obj=args, note="AI 助手创建")
         return True, f"已创建资产 {tag}"
 
@@ -444,13 +448,22 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
         return False, f"未找到固资号 {tag}"
 
     if tool_name == "update_asset":
-        fields = ["status", "department", "location", "serial_number", "specs", "notes"]
+        cols = set(existing_columns("assets"))
+        fields = [f for f in ("status", "department", "location", "serial_number", "specs", "notes", "name", "brand", "model", "category") if f in cols]
         updates = []
         vals = []
         for f in fields:
             if f in args and args[f] is not None:
-                updates.append(f"{f}=%s")
+                updates.append(f"{quote_ident(f)}=%s")
                 vals.append(args[f])
+        if isinstance(args.get("custom_fields"), dict) and "custom_fields_json" in cols:
+            try:
+                cur_cf = json.loads(row.get("custom_fields_json") or "{}")
+            except Exception:
+                cur_cf = {}
+            cur_cf.update({str(k): str(v).strip() for k, v in args["custom_fields"].items()})
+            updates.append("custom_fields_json=%s")
+            vals.append(json.dumps(cur_cf, ensure_ascii=False))
         if not updates:
             return False, "未提供要修改的字段"
         vals.append(row["id"])
@@ -469,11 +482,18 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
         return True, f"已将 {tag} 签出给 {emp}"
 
     if tool_name == "checkin_asset":
-        loc = (args.get("location") or row.get("location") or "").strip()
-        execute(
-            "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', location=%s, last_checkin_at=NOW() WHERE id=%s",
-            (loc, row["id"]),
-        )
+        cols = set(existing_columns("assets"))
+        if "location" in cols:
+            loc = (args.get("location") or row.get("location") or "").strip()
+            execute(
+                "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', location=%s, last_checkin_at=NOW() WHERE id=%s",
+                (loc, row["id"]),
+            )
+        else:
+            execute(
+                "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', last_checkin_at=NOW() WHERE id=%s",
+                (row["id"],),
+            )
         write_log(row["id"], tag, "归还", operator, target_employee=row.get("employee_name", ""), note=args.get("note", "AI 助手归还"))
         return True, f"已将 {tag} 归还入库"
 
@@ -537,22 +557,26 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                 out = json.dumps(get_overview_stats(), ensure_ascii=False)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "search_assets":
+                cols = set(existing_columns("assets"))
                 conds = []
                 params: List[Any] = []
                 kw = (args.get("keyword") or "").strip()
                 if kw:
                     like = f"%{kw}%"
-                    conds.append("(asset_tag LIKE %s OR serial_number LIKE %s OR model LIKE %s OR name LIKE %s OR employee_name LIKE %s OR department LIKE %s OR location LIKE %s)")
-                    params.extend([like] * 7)
-                if args.get("status"):
+                    scols = [c for c in ("asset_tag", "serial_number", "model", "name", "employee_name", "department", "location", "custom_fields_json") if c in cols]
+                    if scols:
+                        conds.append("(" + " OR ".join(f"{quote_ident(c)} LIKE %s" for c in scols) + ")")
+                        params.extend([like] * len(scols))
+                if args.get("status") and "status" in cols:
                     conds.append("status=%s")
                     params.append(args["status"])
-                if args.get("category"):
+                if args.get("category") and "category" in cols:
                     conds.append("category=%s")
                     params.append(args["category"])
                 where = ("WHERE " + " AND ".join(conds)) if conds else ""
+                sel_cols = [c for c in ("asset_tag", "serial_number", "name", "model", "category", "status", "employee_name", "department", "location", "purchase_cost", "custom_fields_json") if c in cols]
                 rows = query_all(
-                    f"SELECT asset_tag, serial_number, model, category, status, employee_name, department, location, purchase_cost FROM assets {where} ORDER BY id DESC LIMIT 30",
+                    f"SELECT {', '.join(quote_ident(c) for c in sel_cols)} FROM assets {where} ORDER BY id DESC LIMIT 30",
                     tuple(params) if params else None,
                 )
                 out = json.dumps(rows, ensure_ascii=False, default=str)
@@ -653,7 +677,9 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                 out = json.dumps(rows, ensure_ascii=False, default=str)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "list_recycle":
-                rows = query_all("SELECT asset_tag, serial_number, category, model, employee_name, department, location FROM assets WHERE status='待回收' ORDER BY id DESC LIMIT 30")
+                cols = set(existing_columns("assets"))
+                sel_cols = [c for c in ("asset_tag", "serial_number", "category", "model", "employee_name", "department", "location") if c in cols]
+                rows = query_all(f"SELECT {', '.join(quote_ident(c) for c in sel_cols)} FROM assets WHERE status='待回收' ORDER BY id DESC LIMIT 30")
                 out = json.dumps(rows, ensure_ascii=False, default=str)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "get_recent_logs":
