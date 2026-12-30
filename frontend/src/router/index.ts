@@ -1,4 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { useAppStore } from '@/stores/app'
 import LoginView from '@/views/LoginView.vue'
 import DashboardView from '@/views/DashboardView.vue'
 import AssetsView from '@/views/AssetsView.vue'
@@ -21,4 +22,12 @@ export const router = createRouter({
     { path: '/modules', component: ModularConfigView, meta: { title: '模块化配置' } },
     { path: '/system/:section', component: SystemView, meta: { title: '审计与系统设置' } },
   ],
+})
+
+router.beforeEach(async (to) => {
+  if (to.meta.public) return true
+  const store = useAppStore()
+  const ok = await store.fetchMe()
+  if (!ok) return { path: '/login', replace: true }
+  return true
 })

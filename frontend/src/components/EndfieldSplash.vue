@@ -284,9 +284,9 @@ onBeforeUnmount(() => {
   color: rgba(255, 255, 255, 0.72);
 }
 .ef-prism-mini {
-  width: 24px;
+  width: 26px;
   height: 4px;
-  background: linear-gradient(90deg, #ff1aac 0 33%, #00ffa2 33% 66%, #fffa00 66% 100%);
+  background: linear-gradient(90deg, #fffa00 0 68%, #00e599 68% 100%);
 }
 
 /* Bottom-Left Bold #FFFA00 Counter */

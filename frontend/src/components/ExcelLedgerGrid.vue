@@ -85,6 +85,8 @@
             :width="col.width || 140"
             :min-width="100"
             :fixed="col.fixed"
+            :align="col.field === 'purchase_cost' ? 'right' : 'left'"
+            :formatter="col.field === 'purchase_cost' ? formatCurrency : undefined"
             :sortable="true"
             :edit-render="canWrite && col.editable !== false ? (col.options && col.options.length ? { autofocus: 'input' } : { name: 'input' }) : undefined"
           >
@@ -98,7 +100,7 @@
               />
             </template>
           </vxe-column>
-          <vxe-column v-if="$slots.actions" title="操作" width="240" fixed="right" align="center">
+          <vxe-column v-if="$slots.actions && rows.length > 0" title="操作" width="248" fixed="right" align="center">
             <template #default="{ row }">
               <slot name="actions" :row="row" />
             </template>
@@ -179,6 +181,13 @@ const selectedIds = ref<number[]>([])
 const focusedCell = ref<{ rowIndex: number; colIndex: number } | null>(null)
 const frameHeight = ref(520)
 let ro: ResizeObserver | null = null
+
+function formatCurrency({ cellValue }: { cellValue: any }) {
+  if (cellValue === null || cellValue === undefined || cellValue === '') return '—'
+  const num = Number(cellValue)
+  if (!Number.isFinite(num)) return String(cellValue)
+  return `¥${num.toLocaleString('zh-CN')}`
+}
 
 function updateFrameSize() {
   if (!frameRef.value) return

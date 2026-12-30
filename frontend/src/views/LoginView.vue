@@ -17,7 +17,7 @@
         <button
           type="button"
           class="ctrl-btn mono"
-          @click="store.toggleTheme()"
+          @click="onToggleTheme($event)"
         >
           {{ store.theme === 'dark' ? 'LIGHT // 工程白' : 'DARK // 终端黑' }}
         </button>
@@ -85,6 +85,11 @@ function replaySplash() {
   window.dispatchEvent(new CustomEvent('local-it:replay-splash'))
 }
 
+function onToggleTheme(e: MouseEvent) {
+  store.toggleTheme()
+  ;(e.currentTarget as HTMLElement | null)?.blur?.()
+}
+
 async function handleLogin() {
   if (!username.value.trim() || !password.value) {
     errMsg.value = '请输入账号和密码'
@@ -142,7 +147,7 @@ html[data-theme="light"] .login-bg-vignette {
 }
 .login-crosshair-v {
   position: fixed;
-  top: 0;
+  top: 66px;
   bottom: 0;
   left: clamp(24px, 7vw, 110px);
   width: 1px;
@@ -160,19 +165,25 @@ html[data-theme="light"] .login-bg-vignette {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 18px 28px;
+  gap: 12px;
+  padding: 16px 24px;
 }
 .login-status {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
+  min-width: 0;
   font-size: 11px;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .login-controls {
   display: flex;
   gap: 8px;
+  flex-shrink: 0;
 }
 .ctrl-btn {
   height: 30px;
@@ -183,6 +194,7 @@ html[data-theme="light"] .login-bg-vignette {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
+  white-space: nowrap;
   cursor: pointer;
 }
 .ctrl-btn:hover {
@@ -259,8 +271,11 @@ html[data-theme="light"] .login-bg-vignette {
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: 10.5px;
   letter-spacing: 0.1em;
-  color: var(--muted);
+  color: var(--text-2);
+}
+.login-card :deep(.n-input__eye) {
+  color: var(--text-2);
 }
 </style>

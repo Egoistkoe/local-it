@@ -4,6 +4,8 @@ import { api, jsonPost, type ApiUser, type BrandConfig, type LedgerModule } from
 
 export const useAppStore = defineStore('app', () => {
   const user = ref<ApiUser | null>(null)
+  const authChecked = ref(false)
+  let authPromise: Promise<boolean> | null = null
   const brand = ref<BrandConfig>({
     site_name: 'local-it',
     site_subtitle: '企业级现场 IT 资产与业务台账工作台',
@@ -44,16 +46,25 @@ export const useAppStore = defineStore('app', () => {
     } catch (_) {}
   }
 
-  async function fetchMe() {
-    try {
-      const r = await api<{ user: ApiUser }>('/api/auth/me')
-      user.value = r.user
-      await loadModules()
-      return true
-    } catch (_) {
-      user.value = null
-      return false
-    }
+  async function fetchMe(force = false) {
+    if (authChecked.value && !force) return !!user.value
+    if (authPromise && !force) return authPromise
+    authPromise = (async () => {
+      try {
+        const r = await api<{ user: ApiUser }>('/api/auth/me')
+        user.value = r.user
+        authChecked.value = true
+        await loadModules()
+        return true
+      } catch (_) {
+        user.value = null
+        authChecked.value = true
+        return false
+      } finally {
+        authPromise = null
+      }
+    })()
+    return authPromise
   }
 
   async function loadModules() {
@@ -65,6 +76,7 @@ export const useAppStore = defineStore('app', () => {
   async function login(username: string, password: string) {
     const r = await jsonPost<{ user: ApiUser }>('/api/auth/login', { username, password })
     user.value = r.user
+    authChecked.value = true
     await loadModules()
     return r.user
   }
@@ -72,12 +84,14 @@ export const useAppStore = defineStore('app', () => {
   async function logout() {
     await jsonPost('/api/auth/logout', {})
     user.value = null
+    authChecked.value = true
   }
 
   applyTheme(theme.value)
 
   return {
     user,
+    authChecked,
     brand,
     modules,
     theme,

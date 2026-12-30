@@ -29,6 +29,7 @@
         :key="k.label"
         type="button"
         class="kpi-card surface-card ef-chamfer"
+        :style="{ '--i': idx }"
         @click="router.push(k.to)"
       >
         <div class="kpi-top">
@@ -119,10 +120,15 @@ const logCols = [
     width: 148,
     render: (r: any) => String(r.created_at || '').replace('T', ' ').slice(0, 16),
   },
-  { title: '操作人', key: 'operator', width: 92 },
-  { title: '动作', key: 'action', width: 92 },
-  { title: '资产号', key: 'asset_tag', width: 128 },
-  { title: '摘要', key: 'note', ellipsis: { tooltip: true } },
+  { title: '操作人', key: 'operator', width: 88 },
+  { title: '动作', key: 'action', width: 138, ellipsis: { tooltip: true } },
+  { title: '资产号', key: 'asset_tag', width: 126 },
+  {
+    title: '摘要',
+    key: 'note',
+    ellipsis: { tooltip: true },
+    render: (r: any) => String(r.note || '').trim() || '—',
+  },
 ]
 
 const kpiCards = computed(() => {
@@ -219,13 +225,28 @@ onBeforeUnmount(() => clearInterval(timer))
   padding: 16px 18px;
   cursor: pointer;
   border-top: 2px solid transparent;
+  animation: efEnter 240ms var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 42ms);
   transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.kpi-card::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -2px;
+  width: 100%;
+  height: 2px;
+  background: var(--ef-yellow);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 180ms var(--ease-out);
 }
 .kpi-card:hover {
   transform: translateY(-2px);
-  border-top-color: var(--ef-yellow);
   border-color: var(--border-strong);
-  border-top: 2px solid var(--ef-yellow);
+}
+.kpi-card:hover::after {
+  transform: scaleX(1);
 }
 
 .kpi-top {
@@ -303,7 +324,7 @@ onBeforeUnmount(() => clearInterval(timer))
 .comp-val.success { color: var(--success); }
 .comp-val.warn { color: var(--warn); }
 .comp-val.danger { color: var(--danger); }
-.comp-pct { font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 3px; }
+.comp-pct { font-weight: 500; font-size: 11.5px; color: var(--text-2); margin-left: 3px; }
 .comp-track { height: 5px; background: var(--bg-subtle); overflow: hidden; }
 .comp-fill { height: 100%; background: var(--ink); }
 .comp-fill.success { background: var(--success); }

@@ -60,7 +60,7 @@
             <n-input
               v-model:value="drafts[f.key]"
               size="small"
-              :placeholder="`输入新${f.label}，回车添加（支持逗号批量）`"
+              :placeholder="`新${f.label}，回车或逗号添加`"
               @keydown.enter="(e: KeyboardEvent) => onEnterAdd(e, f)"
             />
             <n-button size="small" type="primary" secondary :loading="savingKey === f.key" @click="addOptions(f)">
@@ -218,6 +218,9 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 14px;
+  width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
 }
 .dict-head {
   display: flex;
@@ -225,6 +228,7 @@ onMounted(load)
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+  min-width: 0;
 }
 .dict-title {
   margin: 0;
@@ -239,14 +243,17 @@ onMounted(load)
 }
 .dict-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 12px;
+  width: 100%;
+  min-width: 0;
 }
 .dict-card {
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 14px;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
@@ -330,5 +337,10 @@ onMounted(load)
 .dict-add-row {
   display: flex;
   gap: 6px;
+  min-width: 0;
+}
+.dict-add-row :deep(.n-input) {
+  flex: 1;
+  min-width: 0;
 }
 </style>
