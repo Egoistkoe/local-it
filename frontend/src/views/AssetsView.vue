@@ -42,6 +42,7 @@
       :can-create="activeTab === '' || activeTab === '在库'"
       :empty-text="activeTab === '已领用' ? '暂无已领用设备（可在「全部设备 / 在库可用」行尾点击领用）' : (activeTab === '已报废' ? '暂无已报废设备' : '当前筛选条件下暂无记录')"
       :is-admin="store.isAdmin"
+      :action-width="292"
       @search="(q) => { query = q; load() }"
       @refresh="load"
       @create="openCreate"
@@ -59,6 +60,7 @@
           <n-button v-if="store.canWrite && row.status !== '维修中' && row.status !== '已报废'" size="tiny" type="info" secondary @click="openMtFromRow(row)">报修</n-button>
           <n-button v-if="store.canWrite && row.status === '维修中'" size="tiny" type="info" secondary @click="inspectMtRow(row)">维修单</n-button>
           <n-button v-if="store.canWrite && row.status === '待回收'" size="tiny" type="success" secondary @click="quickRecover(row)">回收入库</n-button>
+          <n-button v-if="store.canWrite" size="tiny" quaternary title="复制此设备的型号、品牌、配置等快速入库下一台" @click="openCloneCreate(row)">复制</n-button>
           <n-button v-if="store.isAdmin && row.status !== '已报废'" size="tiny" type="error" secondary @click="quickScrap(row)">报废</n-button>
           <n-button v-if="store.isAdmin && row.status === '已报废'" size="tiny" type="success" secondary @click="quickRecover(row)">恢复在库</n-button>
         </n-space>
@@ -84,6 +86,28 @@
         </header>
 
         <form id="create-asset-form" class="ef-drawer-body" @submit.prevent="submitCreate">
+          <!-- Snipe-IT Style Quick Model Preset Reuse Bar -->
+          <div class="preset-bar">
+            <div class="preset-bar-head">
+              <span class="preset-eyebrow mono">FAST CLONE // 同型号复用</span>
+              <span v-if="batchCreatedCount > 0" class="batch-cnt mono tnum">本次已连扫 {{ batchCreatedCount }} 台</span>
+            </div>
+            <div class="preset-row">
+              <n-select
+                :value="selectedPresetIdx"
+                size="small"
+                filterable
+                clearable
+                :options="presetOptions"
+                placeholder="选历史同款型号，一键带出品牌/分类/配置，只需扫固资号和SN..."
+                @update:value="applyModelPreset"
+              />
+            </div>
+            <div v-if="categoryFilterNotice" class="cat-scope-hint mono">
+              {{ categoryFilterNotice }}
+            </div>
+          </div>
+
           <section v-for="(grp, gIdx) in groupedFormFields" :key="grp.name" class="ef-form-sec">
             <div class="ef-sec-bar">
               <span class="ef-sec-num mono tnum">{{ String(gIdx + 1).padStart(2, '0') }}</span>
@@ -181,11 +205,14 @@
         </form>
 
         <footer class="ef-drawer-foot">
-          <span class="ef-foot-hint mono">CORE + CUSTOM SCHEMA SYNCED</span>
+          <label for="continuous-scan-chk" class="scan-mode-toggle">
+            <input id="continuous-scan-chk" v-model="continuousScan" type="checkbox" />
+            <span>连续扫码入库（保留同款配置）</span>
+          </label>
           <div class="ef-foot-actions">
-            <button type="button" class="ef-btn-ghost" @click="showAdd = false">取消</button>
+            <button type="button" class="ef-btn-ghost" @click="showAdd = false">关闭</button>
             <button type="submit" form="create-asset-form" class="ef-btn-primary" :disabled="submitting">
-              {{ submitting ? '入库中...' : '确认入库' }}
+              {{ submitting ? '入库中...' : (continuousScan ? '入库并扫下一台' : '确认入库') }}
             </button>
           </div>
         </footer>
@@ -289,6 +316,17 @@ const showAdd = ref(false)
 const showDictDrawer = ref(false)
 const inlineDictKey = ref('')
 const inlineDictDraft = ref('')
+const continuousScan = ref(false)
+const batchCreatedCount = ref(0)
+const modelPresets = ref<any[]>([])
+const selectedPresetIdx = ref<number | null>(null)
+
+const presetOptions = computed(() =>
+  modelPresets.value.map((p, idx) => ({
+    label: p.specs ? `${p.label} · ${p.specs}` : p.label,
+    value: idx,
+  }))
+)
 
 // Slide-over Checkout drawer
 const showCheckoutDrawer = ref(false)
@@ -396,12 +434,14 @@ const columns = computed<GridColumn[]>(() => {
     if (item.visible === false) continue
     const isCf = item.is_custom || String(item.key).startsWith('cf:')
     const field = isCf ? `cf__${cfKeyOf(item)}` : item.key
+    const isFlowLocked = item.key === 'status' || item.key === 'employee_name'
     cols.push({
       field,
       title: item.label || field,
       width: CORE_WIDTH[item.key] || 145,
       fixed: item.key === 'asset_tag' ? 'left' : undefined,
-      options: item.field_type === 'select' ? optionsForField(item) : undefined,
+      editable: !isFlowLocked,
+      options: item.field_type === 'select' && !isFlowLocked ? optionsForField(item) : undefined,
     })
   }
   return cols
@@ -418,10 +458,28 @@ const flatRows = computed(() =>
   })
 )
 
+function fieldVisibleForCategory(item: any): boolean {
+  if (!Array.isArray(item.categories) || !item.categories.length) return true
+  if (!layoutItems.value.some((x) => x.key === 'category')) return true
+  const curCat = String(form.category || '').trim()
+  if (!curCat) return true
+  return item.categories.includes(curCat)
+}
+
+const categoryFilterNotice = computed(() => {
+  const scoped = layoutItems.value.filter((x) => Array.isArray(x.categories) && x.categories.length > 0)
+  if (!scoped.length) return ''
+  const curCat = String(form.category || '').trim() || '全部'
+  const activeCnt = scoped.filter((x) => fieldVisibleForCategory(x)).length
+  const hiddenCnt = scoped.length - activeCnt
+  return `分类视图「${curCat}」：已展开 ${activeCnt} 项专属字段${hiddenCnt > 0 ? `，自动收起 ${hiddenCnt} 项其他品类字段` : ''}`
+})
+
 const groupedFormFields = computed(() => {
   const groups: Array<{ name: string; items: any[] }> = []
   const map = new Map<string, any[]>()
   for (const item of layoutItems.value) {
+    if (!fieldVisibleForCategory(item)) continue
     const g = item.group || '基础信息'
     if (!map.has(g)) {
       map.set(g, [])
@@ -482,7 +540,7 @@ async function toggleInlineDict(f: any) {
 }
 
 function onInlineDictEnter(e: KeyboardEvent, f: any) {
-  if (e.isComposing) return
+  if (e.isComposing || e.keyCode === 229) return
   e.preventDefault()
   confirmInlineDict(f)
 }
@@ -581,8 +639,54 @@ async function onCellSave({ row, field }: { row: any; field: string }) {
   }
 }
 
+async function loadModelPresets() {
+  try {
+    const list = await api('/api/assets/model-presets')
+    modelPresets.value = Array.isArray(list) ? list : []
+  } catch (_) {}
+}
+
+function focusAssetTagInput() {
+  nextTick(() => {
+    const el = document.getElementById('af-asset_tag') as HTMLInputElement | null
+    el?.focus()
+    el?.select()
+  })
+}
+
+function applyPresetData(src: Record<string, any>) {
+  Object.assign(form, {
+    asset_tag: '',
+    serial_number: '',
+    name: src.name || '',
+    category: src.category || '笔记本',
+    brand: src.brand || '',
+    model: src.model || '',
+    status: '在库',
+    employee_name: '',
+    department: src.department || '',
+    location: src.location || '',
+    purchase_date: src.purchase_date ? String(src.purchase_date).slice(0, 10) : '',
+    purchase_cost: src.purchase_cost != null ? String(src.purchase_cost) : '',
+    warranty_months: src.warranty_months != null ? String(src.warranty_months) : '',
+    specs: src.specs || '',
+    notes: src.notes || '',
+    custom_fields: { ...(src.custom_fields || {}) },
+  })
+  focusAssetTagInput()
+}
+
+function applyModelPreset(idx: number | null) {
+  selectedPresetIdx.value = idx
+  if (idx === null || idx === undefined || !modelPresets.value[idx]) return
+  applyPresetData(modelPresets.value[idx])
+  msg.success(`已复用「${modelPresets.value[idx].label}」配置，请扫码或输入新固资号与 SN`)
+}
+
 function openCreate() {
   inlineDictKey.value = ''
+  selectedPresetIdx.value = null
+  batchCreatedCount.value = 0
   Object.assign(form, {
     asset_tag: '',
     serial_number: '',
@@ -601,15 +705,29 @@ function openCreate() {
     notes: '',
     custom_fields: {},
   })
+  loadModelPresets()
   showAdd.value = true
+  focusAssetTagInput()
+}
+
+function openCloneCreate(row: any) {
+  inlineDictKey.value = ''
+  selectedPresetIdx.value = null
+  batchCreatedCount.value = 0
+  continuousScan.value = true
+  applyPresetData(row)
+  loadModelPresets()
+  showAdd.value = true
+  msg.info(`已复制「${row.model || row.name || row.asset_tag}」同款参数，请扫码输入新固资号和 SN`)
 }
 
 async function submitCreate() {
-  if (!String(form.asset_tag || '').trim()) return msg.warning('固资号不能为空')
+  const tag = String(form.asset_tag || '').trim()
+  if (!tag) return msg.warning('固资号不能为空')
   submitting.value = true
   try {
     await jsonPost('/api/assets', {
-      asset_tag: String(form.asset_tag || '').trim(),
+      asset_tag: tag,
       serial_number: String(form.serial_number || '').trim(),
       name: String(form.name || '').trim(),
       category: String(form.category || '笔记本').trim(),
@@ -626,9 +744,18 @@ async function submitCreate() {
       notes: String(form.notes || '').trim(),
       custom_fields: { ...form.custom_fields },
     })
-    showAdd.value = false
-    msg.success('新增成功')
-    load()
+    if (continuousScan.value) {
+      batchCreatedCount.value += 1
+      form.asset_tag = ''
+      form.serial_number = ''
+      msg.success(`✓ 已入库 ${tag}（同款参数已保留，可继续扫码下一台）`)
+      load()
+      focusAssetTagInput()
+    } else {
+      showAdd.value = false
+      msg.success('新增成功')
+      load()
+    }
   } catch (e: any) {
     msg.error(e.message)
   } finally {
@@ -1174,10 +1301,58 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 13px 22px;
   border-top: 1px solid var(--border);
   background: var(--bg-subtle);
   flex-shrink: 0;
+}
+.preset-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  background: var(--bg-subtle);
+}
+.preset-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.preset-eyebrow {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink);
+}
+.batch-cnt {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  background: var(--ef-yellow);
+  color: #141414;
+}
+.cat-scope-hint {
+  font-size: 11px;
+  color: var(--info);
+}
+.scan-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+.scan-mode-toggle input {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
 }
 .ef-foot-hint {
   font-size: 10px;
