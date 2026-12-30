@@ -1,0 +1,20 @@
+services:
+  local-it:
+    build: .
+    container_name: local-it
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8095:8095"
+    volumes:
+      - local_it_data:/data
+    networks:
+      - itam_default
+
+volumes:
+  local_it_data:
+
+networks:
+  itam_default:
+    external: true

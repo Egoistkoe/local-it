@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Node / Frontend build
+frontend/node_modules/
+frontend/dist/
+static/v2/
+
+# Secrets & local runtime data
+.env
+data/
+*.log
+*.sqlite3
+.DS_Store
+Thumbs.db
