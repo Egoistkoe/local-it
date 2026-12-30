@@ -32,7 +32,7 @@
               <span class="mod-core-tag">一级核心</span>
               <span v-if="activeScope === m.module_key" class="mod-editing-tag">编辑中</span>
             </div>
-            <div class="mod-desc truncate">{{ m.description || m.module_key }}</div>
+            <div class="mod-desc">{{ m.description || m.module_key }}</div>
             <div class="mod-actions" @click.stop>
               <n-button size="tiny" quaternary @click="openModModal(m)">编辑名称</n-button>
             </div>
@@ -62,7 +62,7 @@
               <span class="mod-sub-tag">子模块</span>
               <span v-if="activeScope === m.module_key" class="mod-editing-tag">编辑中</span>
             </div>
-            <div class="mod-desc truncate">{{ m.description || m.module_key }}</div>
+            <div class="mod-desc">{{ m.description || m.module_key }}</div>
             <div class="mod-actions" @click.stop>
               <n-button size="tiny" quaternary @click="openModModal(m)">编辑</n-button>
               <n-button size="tiny" quaternary type="error" @click="deleteModule(m)">删除</n-button>
@@ -103,10 +103,10 @@
               <span class="grp-count mono tnum">{{ grp.items.length }} 项</span>
             </div>
             <div class="grp-head-actions">
-              <n-button size="tiny" secondary @click="openAddField(grp.name)">+ 添加字段</n-button>
-              <n-button size="tiny" quaternary @click="renameGroup(grp.name)">重命名</n-button>
-              <n-button size="tiny" quaternary :disabled="gIdx === 0" @click="moveGroup(gIdx, -1)">↑</n-button>
-              <n-button size="tiny" quaternary :disabled="gIdx === groupedFields.length - 1" @click="moveGroup(gIdx, 1)">↓</n-button>
+              <n-button size="tiny" type="primary" secondary @click="openAddField(grp.name)">+ 添加字段</n-button>
+              <n-button size="tiny" secondary @click="renameGroup(grp.name)">重命名</n-button>
+              <n-button size="tiny" secondary :disabled="gIdx === 0" @click="moveGroup(gIdx, -1)">↑</n-button>
+              <n-button size="tiny" secondary :disabled="gIdx === groupedFields.length - 1" @click="moveGroup(gIdx, 1)">↓</n-button>
             </div>
           </div>
 
@@ -601,17 +601,20 @@ onMounted(async () => {
 }
 .scope-pill {
   font-size: 11px;
+  font-weight: 700;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-radius: 2px;
+  background: var(--ef-yellow);
+  color: #141414;
 }
 .dirty-pill {
   font-size: 11px;
+  font-weight: 700;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 2px;
   background: var(--warn-bg);
   color: var(--warn);
+  border: 1px solid var(--accent-border);
 }
 
 .tier-block {
@@ -648,24 +651,45 @@ onMounted(async () => {
 }
 .mod-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 12px;
 }
 .mod-card {
+  position: relative;
   padding: 14px 16px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+  transition: border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.mod-card::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--ef-yellow);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 170ms var(--ease-out);
 }
 .mod-card:hover {
   border-color: var(--border-strong);
-  transform: translateY(-1px);
+  background: var(--bg-hover);
+  transform: translateY(-2px);
+}
+.mod-card:hover::after {
+  transform: scaleX(1);
 }
 .mod-card.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--ink);
+  background: var(--panel);
+  box-shadow: inset 3px 0 0 var(--ef-yellow);
+}
+.mod-card.active::after {
+  transform: scaleX(1);
 }
 .mod-card-top {
   display: flex;
@@ -706,12 +730,13 @@ onMounted(async () => {
   white-space: nowrap;
 }
 .mod-editing-tag {
-  font-size: 10.5px;
+  font-size: 10px;
   padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: #111111;
-  font-weight: 700;
+  border-radius: 2px;
+  background: var(--ef-yellow);
+  color: #141414;
+  font-weight: 800;
+  white-space: nowrap;
 }
 .field-label-row {
   display: flex;
@@ -726,7 +751,7 @@ onMounted(async () => {
   line-height: 17px;
   border-radius: 2px;
   border: 1px solid var(--border-strong);
-  color: var(--muted);
+  color: var(--text-2);
   background: var(--bg-subtle);
   flex-shrink: 0;
 }
@@ -736,7 +761,8 @@ onMounted(async () => {
 }
 .mod-desc {
   font-size: 12px;
-  color: var(--muted);
+  line-height: 1.45;
+  color: var(--text-2);
   margin-bottom: 10px;
 }
 .mod-actions {
@@ -778,7 +804,7 @@ onMounted(async () => {
 
 .field-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
   gap: 10px;
 }
 .field-card {
@@ -843,17 +869,19 @@ onMounted(async () => {
 .vis-pill {
   height: 24px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: 2px;
   border: 1px solid var(--border);
-  background: transparent;
+  background: var(--panel);
   color: var(--muted);
   font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
 }
 .vis-pill.on {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--ef-yellow);
+  background: var(--ef-yellow);
+  color: #141414;
+  font-weight: 700;
 }
 .empty-hint {
   padding: 30px 0;

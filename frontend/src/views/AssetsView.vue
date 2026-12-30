@@ -59,14 +59,14 @@
           <n-button v-if="store.canWrite && row.status !== '维修中' && row.status !== '已报废'" size="tiny" type="info" secondary @click="openMtFromRow(row)">报修</n-button>
           <n-button v-if="store.canWrite && row.status === '维修中'" size="tiny" type="info" secondary @click="inspectMtRow(row)">维修单</n-button>
           <n-button v-if="store.canWrite && row.status === '待回收'" size="tiny" type="success" secondary @click="quickRecover(row)">回收入库</n-button>
-          <n-button v-if="store.isAdmin && row.status !== '已报废'" size="tiny" type="error" quaternary @click="quickScrap(row)">报废</n-button>
-          <n-button v-if="store.isAdmin && row.status === '已报废'" size="tiny" type="success" quaternary @click="quickRecover(row)">恢复在库</n-button>
+          <n-button v-if="store.isAdmin && row.status !== '已报废'" size="tiny" type="error" secondary @click="quickScrap(row)">报废</n-button>
+          <n-button v-if="store.isAdmin && row.status === '已报废'" size="tiny" type="success" secondary @click="quickRecover(row)">恢复在库</n-button>
         </n-space>
       </template>
     </ExcelLedgerGrid>
 
     <!-- Endfield Tactical Slide-Over Create Asset Drawer -->
-    <n-drawer v-model:show="showAdd" :width="600" placement="right" class="ef-asset-drawer">
+    <n-drawer v-model:show="showAdd" :width="560" placement="right" class="ef-asset-drawer">
       <div class="ef-drawer-shell">
         <div class="ef-drawer-prism" />
         <header class="ef-drawer-head ef-stripes">
@@ -172,7 +172,7 @@
                   }"
                   size="small"
                   :value="getFormVal(f)"
-                  :placeholder="fieldPlaceholder(f)"
+                  :placeholder="f.field_type === 'date' ? '' : fieldPlaceholder(f)"
                   @update:value="(v) => setFormVal(f, v)"
                 />
               </div>
@@ -193,8 +193,8 @@
     </n-drawer>
 
     <!-- Quick Option Dictionary Drawer (GLPI / Snipe-IT style) -->
-    <n-drawer v-model:show="showDictDrawer" :width="680" placement="right">
-      <n-drawer-content title="选项字典管理（品牌 / 分类 / 位置 / 部门）" closable>
+    <n-drawer v-model:show="showDictDrawer" :width="640" placement="right">
+      <n-drawer-content title="选项字典管理（品牌 / 分类 / 位置 / 部门）" closable :native-scrollbar="true">
         <OptionDictPanel scope="asset" @updated="load" />
       </n-drawer-content>
     </n-drawer>
@@ -223,7 +223,7 @@
           <div class="ef-cell">
             <label class="ef-lbl">领用人 <span class="req-star">*</span></label>
             <n-select
-              v-model:value="checkoutForm.employee_name"
+              :value="checkoutForm.employee_name || null"
               size="small"
               filterable
               tag
@@ -930,12 +930,16 @@ onMounted(() => {
   background: rgba(0, 0, 0, 0.16);
 }
 .ef-drawer-shell {
+  width: 100%;
+  max-width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--panel);
   color: var(--text);
   border-left: 1px solid var(--border-strong);
+  overflow-x: hidden;
+  box-sizing: border-box;
 }
 .ef-drawer-prism {
   height: 3px;
@@ -996,8 +1000,10 @@ onMounted(() => {
 
 .ef-drawer-body {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
-  padding: 18px 22px 24px;
+  overflow-x: hidden;
+  padding: 18px 20px 24px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -1006,6 +1012,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 .ef-sec-bar {
   display: flex;
@@ -1035,11 +1042,19 @@ onMounted(() => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px 14px;
+  width: 100%;
+  min-width: 0;
 }
 .ef-cell {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+}
+.ef-cell :deep(.n-input),
+.ef-cell :deep(.n-select) {
+  width: 100%;
+  min-width: 0;
 }
 .ef-cell.full {
   grid-column: 1 / -1;
