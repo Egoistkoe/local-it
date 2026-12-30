@@ -1,124 +1,164 @@
 <template>
-  <!-- Full-Viewport Apple Intelligence Perimeter Aura -->
+  <!-- Crisp 2px Endfield Hairline Perimeter Signal (Zero Blur, Compositor Opacity Only) -->
   <div
-    class="ai-screen-aura"
+    class="ai-perimeter-scan"
     :class="{ active: auraActive }"
-    :style="{ '--aura-p': auraProgress }"
     aria-hidden="true"
   />
 
-  <!-- WebGL GLSL Liquid-Glass Summon Orb Canvas (0% CPU when idle) -->
-  <canvas
-    v-show="summonCanvasActive"
-    ref="summonCanvasRef"
-    class="ai-summon-gl"
+  <!-- Crisp High-DPI Endfield Tactical Lock-On Reticle (Unmounts Cleanly, Never Sticks) -->
+  <div
+    v-if="reticle.phase !== 'idle'"
+    class="ai-reticle"
+    :class="reticle.phase"
+    :style="{ transform: `translate3d(${reticle.x}px, ${reticle.y}px, 0)` }"
     aria-hidden="true"
-  />
-
-  <!-- Edge Micro-Beacon when stowed -->
-  <button
-    v-if="stowed && !drawerOpen"
-    type="button"
-    class="ai-edge-beacon"
-    :style="beaconStyle"
-    aria-label="唤醒 AI 助手"
-    title="点击或长按空白处呼出 AI 助手 (Alt+A)"
-    @click="summonAt(pos.x, pos.y, true)"
   >
-    <span class="beacon-core" />
-  </button>
+    <svg class="reticle-svg" width="96" height="96" viewBox="0 0 96 96" fill="none">
+      <!-- Outer static crosshair ticks -->
+      <path
+        d="M48 4v8M48 84v8M4 48h8M84 48h8"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-opacity="0.45"
+      />
+      <!-- Corner lock brackets -->
+      <g class="reticle-brackets" :style="{ transform: `rotate(${reticle.progress * 45}deg)` }">
+        <path d="M22 30V22h8M66 22h8v8M74 66v8h-8M30 74h-8v-8" stroke="#141414" stroke-width="3.5" />
+        <path d="M22 30V22h8M66 22h8v8M74 66v8h-8M30 74h-8v-8" stroke="#fffa00" stroke-width="1.75" />
+      </g>
+      <!-- Contrast backing ring -->
+      <circle cx="48" cy="48" r="32" stroke="rgba(20,20,20,0.28)" stroke-width="3" />
+      <!-- Progress arc -->
+      <circle
+        cx="48"
+        cy="48"
+        r="32"
+        stroke="#fffa00"
+        stroke-width="2.5"
+        stroke-linecap="butt"
+        :stroke-dasharray="RETICLE_CIRC"
+        :stroke-dashoffset="RETICLE_CIRC * (1 - reticle.progress)"
+        transform="rotate(-90 48 48)"
+      />
+      <!-- Center tactical diamond -->
+      <rect x="44" y="44" width="8" height="8" fill="#141414" stroke="#fffa00" stroke-width="1.5" transform="rotate(45 48 48)" />
+    </svg>
+    <div v-if="reticle.phase === 'charging'" class="reticle-tag mono">
+      LINKING {{ Math.round(reticle.progress * 100) }}%
+    </div>
+  </div>
 
-  <!-- Freely Draggable Floating Orb Button -->
-  <button
-    v-show="!stowed || drawerOpen"
-    ref="fabRef"
-    type="button"
-    class="ai-fab"
-    :class="{ open: drawerOpen }"
-    :style="{ left: `${pos.x}px`, top: `${pos.y}px` }"
-    aria-label="打开或拖动 AI 助手"
-    title="点击展开 AI 助手 · 按住可拖动到任意位置"
-    @pointerdown="onFabPointerDown"
-  >
-    <span class="orb-sphere" aria-hidden="true" />
-  </button>
+  <!-- Edge Micro-Beacon when stowed (Hidden while drawer is open) -->
+  <Transition name="ef-beacon-slide">
+    <button
+      v-if="stowed && !drawerOpen"
+      type="button"
+      class="ai-edge-beacon"
+      :style="beaconStyle"
+      aria-label="唤醒 AI 助手"
+      title="点击或长按空白处呼出 AI 助手 (Alt+A)"
+      @click="summonAt(beaconAnchorX(), pos.y + 23, true)"
+    >
+      <span class="beacon-core" />
+    </button>
+  </Transition>
 
-  <!-- Draggable Floating AI Chat Window -->
-  <section
-    v-if="drawerOpen"
-    class="ai-drawer surface-card ef-chamfer"
-    :class="{ 'aura-active': thinking || auraActive }"
-    :style="{ left: `${drawerPos.x}px`, top: `${drawerPos.y}px` }"
-    aria-label="AI 现场助手"
-  >
-    <div class="ai-top-bar" aria-hidden="true" />
-    <header class="ai-drawer-hd ef-stripes" @pointerdown="onDrawerDragStart">
-      <div class="ai-hd-left">
-        <span class="orb-mini mono" aria-hidden="true">AI</span>
-        <div>
-          <div class="ai-hd-title">AI 现场终端助手</div>
-          <div class="ai-hd-sub mono">{{ thinking ? 'EXECUTING TOOLS...' : 'QUERY // WRITE // REPORT' }}</div>
+  <!-- Freely Draggable Floating Orb Button (Strictly Hidden when Drawer is Open — Zero Overlap!) -->
+  <Transition name="ef-fab-pop">
+    <button
+      v-if="!stowed && !drawerOpen"
+      ref="fabRef"
+      type="button"
+      class="ai-fab"
+      :style="{ transform: `translate3d(${pos.x}px, ${pos.y}px, 0)` }"
+      aria-label="打开或拖动 AI 助手"
+      title="点击展开 AI 助手 · 按住可拖动到任意位置"
+      @pointerdown="onFabPointerDown"
+    >
+      <span class="orb-sphere" aria-hidden="true" />
+    </button>
+  </Transition>
+
+  <!-- Smooth Compositor-Driven Floating AI Chat Window -->
+  <Transition name="ef-ai-panel">
+    <section
+      v-if="drawerOpen"
+      class="ai-drawer surface-card ef-chamfer"
+      :class="{ 'aura-active': thinking || auraActive, dragging: isDraggingDrawer }"
+      :style="drawerInlineStyle"
+      role="dialog"
+      aria-label="AI 现场助手"
+    >
+      <div class="ai-top-bar" aria-hidden="true" />
+      <header class="ai-drawer-hd ef-stripes" @pointerdown="onDrawerDragStart">
+        <div class="ai-hd-left">
+          <span class="orb-mini mono" aria-hidden="true">AI</span>
+          <div>
+            <div class="ai-hd-title">AI 现场终端助手</div>
+            <div class="ai-hd-sub mono">{{ thinking ? 'EXECUTING TOOLS...' : 'QUERY // WRITE // REPORT' }}</div>
+          </div>
         </div>
-      </div>
-      <div class="ai-hd-actions" @pointerdown.stop>
-        <button type="button" class="ai-hd-btn" title="清空对话" @click="messages = []">清空</button>
-        <button type="button" class="ai-hd-btn" title="立即隐身" @click="stowNow">隐身</button>
-        <button type="button" class="ai-hd-btn" aria-label="关闭" @click="closeDrawer">✕</button>
-      </div>
-    </header>
-
-    <div ref="msgListRef" class="ai-msg-list">
-      <div v-if="!messages.length" class="ai-welcome">
-        <div class="ai-welcome-code mono">ENDFIELD // TACTICAL COPILOT</div>
-        <div class="ai-welcome-title">有什么现场 IT 事务需要帮忙？</div>
-        <div class="ai-prompts">
-          <button type="button" class="ai-chip" @click="sendQuick('统计当前资产总数、在库数和 GMP 风险项')">
-            <span class="chip-idx mono">01</span>
-            <span>统计资产总数与 GMP 合规风险</span>
-          </button>
-          <button type="button" class="ai-chip" @click="sendQuick('帮我导出近 7 天资产变更周报')">
-            <span class="chip-idx mono">02</span>
-            <span>导出近 7 天资产变更周报</span>
-          </button>
-          <button type="button" class="ai-chip" @click="sendQuick('列出当前所有维修中和借用中资产')">
-            <span class="chip-idx mono">03</span>
-            <span>查询维修中与借用中资产</span>
-          </button>
+        <div class="ai-hd-actions" @pointerdown.stop>
+          <button type="button" class="ai-hd-btn" title="清空对话" @click="messages = []">清空</button>
+          <button type="button" class="ai-hd-btn" title="立即隐身" @click="stowNow">隐身</button>
+          <button type="button" class="ai-hd-btn" aria-label="关闭 AI 助手" @click="closeDrawer">✕</button>
         </div>
-      </div>
+      </header>
 
-      <div v-for="(m, idx) in messages" :key="idx" class="ai-msg" :class="m.role">
-        <div class="ai-bubble">
-          <div class="ai-text">{{ m.content }}</div>
-          <div v-if="m.pending && m.pending.length" class="ai-confirm-list">
-            <div v-for="act in m.pending" :key="act.action_id" class="ai-confirm-card">
-              <div class="ai-confirm-title">待确认写入操作：{{ act.summary || act.tool }}</div>
-              <div v-if="act.resolved" class="ai-confirm-done">{{ act.resolved }}</div>
-              <div v-else class="ai-confirm-btns">
-                <n-button size="tiny" type="primary" @click="confirmAction(act, true)">确认执行</n-button>
-                <n-button size="tiny" secondary @click="confirmAction(act, false)">取消</n-button>
+      <div ref="msgListRef" class="ai-msg-list">
+        <div v-if="!messages.length" class="ai-welcome">
+          <div class="ai-welcome-code mono">ENDFIELD // TACTICAL COPILOT</div>
+          <div class="ai-welcome-title">有什么现场 IT 事务需要帮忙？</div>
+          <div class="ai-prompts">
+            <button type="button" class="ai-chip" @click="sendQuick('统计当前资产总数、在库数和 GMP 风险项')">
+              <span class="chip-idx mono">01</span>
+              <span>统计资产总数与 GMP 合规风险</span>
+            </button>
+            <button type="button" class="ai-chip" @click="sendQuick('帮我导出近 7 天资产变更周报')">
+              <span class="chip-idx mono">02</span>
+              <span>导出近 7 天资产变更周报</span>
+            </button>
+            <button type="button" class="ai-chip" @click="sendQuick('列出当前所有维修中和借用中资产')">
+              <span class="chip-idx mono">03</span>
+              <span>查询维修中与借用中资产</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-for="(m, idx) in messages" :key="idx" class="ai-msg" :class="m.role">
+          <div class="ai-bubble">
+            <div class="ai-text">{{ m.content }}</div>
+            <div v-if="m.pending && m.pending.length" class="ai-confirm-list">
+              <div v-for="act in m.pending" :key="act.action_id" class="ai-confirm-card">
+                <div class="ai-confirm-title">待确认写入操作：{{ act.summary || act.tool }}</div>
+                <div v-if="act.resolved" class="ai-confirm-done">{{ act.resolved }}</div>
+                <div v-else class="ai-confirm-btns">
+                  <n-button size="tiny" type="primary" @click="confirmAction(act, true)">确认执行</n-button>
+                  <n-button size="tiny" secondary @click="confirmAction(act, false)">取消</n-button>
+                </div>
               </div>
             </div>
           </div>
         </div>
+
+        <div v-if="thinking" class="ai-msg assistant">
+          <div class="ai-bubble thinking-bubble">正在分析并执行工具调用...</div>
+        </div>
       </div>
 
-      <div v-if="thinking" class="ai-msg assistant">
-        <div class="ai-bubble thinking-bubble">正在分析并执行工具调用...</div>
-      </div>
-    </div>
-
-    <form class="ai-input-bar" @submit.prevent="sendAi">
-      <n-input
-        v-model:value="inputText"
-        size="small"
-        placeholder="输入指令：如查库存 / 领用给张三 / 导出周报"
-        :disabled="thinking"
-        @keyup.enter.exact.prevent="sendAi"
-      />
-      <n-button size="small" type="primary" :loading="thinking" attr-type="submit">发送</n-button>
-    </form>
-  </section>
+      <form class="ai-input-bar" @submit.prevent="sendAi">
+        <n-input
+          v-model:value="inputText"
+          size="small"
+          placeholder="输入指令：如查库存 / 领用给张三 / 导出周报"
+          :disabled="thinking"
+          @keyup.enter.exact.prevent="sendAi"
+        />
+        <n-button size="small" type="primary" :loading="thinking" attr-type="submit">发送</n-button>
+      </form>
+    </section>
+  </Transition>
 </template>
 
 <script setup lang="ts">
@@ -132,40 +172,74 @@ interface ChatMsg {
   pending?: Array<{ action_id: string; tool?: string; summary?: string; resolved?: string }>
 }
 
+const RETICLE_CIRC = 2 * Math.PI * 32
+
 const msg = useMessage()
 const fabRef = ref<HTMLElement | null>(null)
-const summonCanvasRef = ref<HTMLCanvasElement | null>(null)
 const msgListRef = ref<HTMLElement | null>(null)
 
 const stowed = ref(true)
 const drawerOpen = ref(false)
 const thinking = ref(false)
 const auraActive = ref(false)
-const auraProgress = ref(0)
-const summonCanvasActive = ref(false)
+const isDraggingDrawer = ref(false)
 const inputText = ref('')
 const messages = ref<ChatMsg[]>([])
 
 const pos = reactive({ x: Math.max(24, window.innerWidth - 78), y: Math.max(80, window.innerHeight - 92) })
-const drawerPos = reactive({ x: Math.max(20, window.innerWidth - 430), y: Math.max(70, window.innerHeight - 560) })
+const drawerPos = reactive({ x: Math.max(12, window.innerWidth - 420), y: Math.max(62, window.innerHeight - 536) })
+const motionOrigin = reactive({ dx: 0, dy: 14, ox: '85%', oy: '85%' })
+
+const reticle = reactive<{ phase: 'idle' | 'charging' | 'burst'; x: number; y: number; progress: number }>({
+  phase: 'idle',
+  x: 0,
+  y: 0,
+  progress: 0,
+})
 
 let stowTimer = 0
 let auraTimer = 0
+let burstTimer = 0
 let holdDelayTimer = 0
 let holdRaf = 0
-let glRaf = 0
 let holdStart = 0
 let holdOrigin = { x: 0, y: 0 }
 let holding = false
+
+function reducedMotion() {
+  return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+}
+
+function getDrawerSize() {
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  return {
+    w: Math.min(404, Math.max(280, vw - 24)),
+    h: Math.min(510, Math.max(360, vh - 76)),
+  }
+}
 
 const beaconStyle = computed(() => {
   const onRight = pos.x > window.innerWidth / 2
   return {
     top: `${Math.min(window.innerHeight - 86, Math.max(84, pos.y))}px`,
-    left: onRight ? 'auto' : '12px',
+    left: onRight ? 'auto' : '72px',
     right: onRight ? '14px' : 'auto',
   }
 })
+
+function beaconAnchorX() {
+  return pos.x > window.innerWidth / 2 ? window.innerWidth - 26 : 84
+}
+
+const drawerInlineStyle = computed(() => ({
+  left: `${drawerPos.x}px`,
+  top: `${drawerPos.y}px`,
+  '--enter-dx': `${motionOrigin.dx}px`,
+  '--enter-dy': `${motionOrigin.dy}px`,
+  '--origin-x': motionOrigin.ox,
+  '--origin-y': motionOrigin.oy,
+}))
 
 function loadSavedPos() {
   try {
@@ -173,7 +247,7 @@ function loadSavedPos() {
     if (raw) {
       const p = JSON.parse(raw)
       if (typeof p.x === 'number' && typeof p.y === 'number') {
-        pos.x = Math.min(window.innerWidth - 64, Math.max(16, p.x))
+        pos.x = Math.min(window.innerWidth - 64, Math.max(76, p.x))
         pos.y = Math.min(window.innerHeight - 64, Math.max(64, p.y))
       }
     }
@@ -184,162 +258,91 @@ function savePos() {
   try { localStorage.setItem('local_it_ai_pos', JSON.stringify({ x: pos.x, y: pos.y })) } catch (_) {}
 }
 
-function anchorDrawer() {
-  const W = 396
-  const H = 500
+function anchorDrawer(sourceX?: number, sourceY?: number) {
+  const { w, h } = getDrawerSize()
   const vw = window.innerWidth
   const vh = window.innerHeight
-  let dx = pos.x > vw / 2 ? pos.x - W - 14 : pos.x + 62
-  let dy = pos.y > vh / 2 ? pos.y - H + 48 : pos.y
-  drawerPos.x = Math.max(14, Math.min(vw - W - 14, dx))
-  drawerPos.y = Math.max(62, Math.min(vh - H - 14, dy))
+  const sx = sourceX ?? (pos.x + 23)
+  const sy = sourceY ?? (pos.y + 23)
+
+  let dx = sx > vw / 2 ? sx - w - 12 : sx + 18
+  let dy = sy > vh / 2 ? sy - h + 32 : sy - 20
+  // On compact viewports center nicely horizontally
+  if (vw < 540) {
+    dx = Math.round((vw - w) / 2)
+  }
+  drawerPos.x = Math.max(12, Math.min(vw - w - 12, Math.round(dx)))
+  drawerPos.y = Math.max(60, Math.min(vh - h - 12, Math.round(dy)))
+
+  // Compute subtle, natural directional origin relative to drawer box
+  const relX = Math.max(8, Math.min(92, Math.round(((sx - drawerPos.x) / w) * 100)))
+  const relY = Math.max(8, Math.min(92, Math.round(((sy - drawerPos.y) / h) * 100)))
+  motionOrigin.ox = `${relX}%`
+  motionOrigin.oy = `${relY}%`
+
+  const cx = drawerPos.x + w / 2
+  const cy = drawerPos.y + h / 2
+  const rawDx = (sx - cx) * 0.14
+  const rawDy = (sy - cy) * 0.14
+  motionOrigin.dx = Math.max(-42, Math.min(42, Math.round(rawDx)))
+  motionOrigin.dy = Math.max(-36, Math.min(36, Math.round(rawDy)))
 }
 
 function clampOnResize() {
-  pos.x = Math.min(Math.max(16, pos.x), Math.max(16, window.innerWidth - 64))
+  pos.x = Math.min(Math.max(76, pos.x), Math.max(76, window.innerWidth - 64))
   pos.y = Math.min(Math.max(64, pos.y), Math.max(64, window.innerHeight - 64))
   if (drawerOpen.value) anchorDrawer()
 }
 
-/* Native WebGL 1.0 Endfield Tactical Optical Pulse Shader (runs ONLY during press/burst) */
-const ORB_VS = `
-attribute vec2 a_p;
-varying vec2 v_uv;
-void main(){ v_uv = a_p * 0.5 + 0.5; gl_Position = vec4(a_p, 0.0, 1.0); }
-`
-const ORB_FS = `
-precision mediump float;
-varying vec2 v_uv;
-uniform vec2 u_res;
-uniform vec2 u_center;
-uniform float u_time;
-uniform float u_prog;
-uniform float u_burst;
-
-void main() {
-  vec2 px = vec2(v_uv.x * u_res.x, (1.0 - v_uv.y) * u_res.y);
-  vec2 d = px - u_center;
-  float dist = length(d);
-  float baseR = mix(20.0, 58.0, u_prog) + u_burst * 110.0;
-  float angle = atan(d.y, d.x);
-  float tick = step(0.55, sin(angle * 12.0 + u_time * 3.0));
-  float r = dist / max(1.0, baseR);
-
-  float outerRing = exp(-pow(abs(r - 0.92) * 12.0, 2.0));
-  float innerRing = exp(-pow(abs(r - 0.62) * 14.0, 2.0)) * (0.45 + 0.55 * tick);
-  float core = exp(-r * r * 3.8) * (1.0 - u_burst * 0.78);
-
-  vec3 efYellow = vec3(1.0, 0.98, 0.0);
-  vec3 efCyan = vec3(0.0, 0.90, 0.60);
-  vec3 efWhite = vec3(0.98, 0.99, 1.0);
-  float mixBand = 0.5 + 0.5 * sin(angle * 2.0 - u_time * 3.2);
-  vec3 col = mix(efYellow, efCyan, mixBand * 0.35);
-  col = mix(col, efWhite, core * 0.6);
-
-  float alpha = clamp((outerRing * 0.9 + innerRing * 0.6 + core * 0.55) * (1.0 - u_burst * 0.9), 0.0, 0.92);
-  gl_FragColor = vec4(col * (1.05 + outerRing * 0.35), alpha);
+function clearReticleImmediately() {
+  clearTimeout(burstTimer)
+  reticle.phase = 'idle'
+  reticle.progress = 0
 }
-`
 
-let glCtx: WebGLRenderingContext | null = null
-let glProg: WebGLProgram | null = null
-let glUniforms: Record<string, WebGLUniformLocation | null> = {}
-
-function initGl(canvas: HTMLCanvasElement) {
-  if (glCtx) return true
-  const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: true })
-  if (!gl) return false
-  const compile = (type: number, src: string) => {
-    const s = gl.createShader(type)!
-    gl.shaderSource(s, src)
-    gl.compileShader(s)
-    return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null
+function triggerReticleBurst(cx: number, cy: number) {
+  clearTimeout(burstTimer)
+  if (reducedMotion()) {
+    clearReticleImmediately()
+    return
   }
-  const vs = compile(gl.VERTEX_SHADER, ORB_VS)
-  const fs = compile(gl.FRAGMENT_SHADER, ORB_FS)
-  if (!vs || !fs) return false
-  const p = gl.createProgram()!
-  gl.attachShader(p, vs)
-  gl.attachShader(p, fs)
-  gl.linkProgram(p)
-  const buf = gl.createBuffer()
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf)
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
-  const loc = gl.getAttribLocation(p, 'a_p')
-  gl.enableVertexAttribArray(loc)
-  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
-  gl.enable(gl.BLEND)
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
-  glCtx = gl
-  glProg = p
-  glUniforms = {
-    res: gl.getUniformLocation(p, 'u_res'),
-    center: gl.getUniformLocation(p, 'u_center'),
-    time: gl.getUniformLocation(p, 'u_time'),
-    prog: gl.getUniformLocation(p, 'u_prog'),
-    burst: gl.getUniformLocation(p, 'u_burst'),
-  }
-  return true
+  reticle.x = cx
+  reticle.y = cy
+  reticle.progress = 1
+  reticle.phase = 'burst'
+  // Deterministic unmount — never leaves a lingering ring on screen
+  burstTimer = window.setTimeout(() => {
+    reticle.phase = 'idle'
+    reticle.progress = 0
+  }, 260)
 }
 
-function drawOrbFrame(cx: number, cy: number, prog: number, burst: number, now: number) {
-  const canvas = summonCanvasRef.value
-  if (!canvas || !initGl(canvas) || !glCtx || !glProg) return
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
-  const w = Math.floor(window.innerWidth * dpr)
-  const h = Math.floor(window.innerHeight * dpr)
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
-  glCtx.viewport(0, 0, w, h)
-  glCtx.clearColor(0, 0, 0, 0)
-  glCtx.clear(glCtx.COLOR_BUFFER_BIT)
-  glCtx.useProgram(glProg)
-  glCtx.uniform2f(glUniforms.res, w, h)
-  glCtx.uniform2f(glUniforms.center, cx * dpr, cy * dpr)
-  glCtx.uniform1f(glUniforms.time, now * 0.001)
-  glCtx.uniform1f(glUniforms.prog, prog)
-  glCtx.uniform1f(glUniforms.burst, burst)
-  glCtx.drawArrays(glCtx.TRIANGLE_STRIP, 0, 4)
-}
-
-function playBurst(cx: number, cy: number) {
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
-  summonCanvasActive.value = true
-  const t0 = performance.now()
-  const step = (now: number) => {
-    const b = Math.min(1, (now - t0) / 420)
-    drawOrbFrame(cx, cy, 1, b, now)
-    if (b < 1) {
-      glRaf = requestAnimationFrame(step)
-    } else {
-      glRaf = 0
-      summonCanvasActive.value = false
-    }
-  }
-  cancelAnimationFrame(glRaf)
-  glRaf = requestAnimationFrame(step)
-}
-
-function summonAt(x: number, y: number, openPanel = true) {
+function summonAt(x: number, y: number, openPanel = true, showBurst = true) {
   clearTimeout(stowTimer)
   clearTimeout(auraTimer)
   stowed.value = false
-  pos.x = Math.min(Math.max(16, x - 24), window.innerWidth - 64)
-  pos.y = Math.min(Math.max(64, y - 24), window.innerHeight - 64)
+  pos.x = Math.min(Math.max(76, Math.round(x - 23)), Math.max(76, window.innerWidth - 64))
+  pos.y = Math.min(Math.max(64, Math.round(y - 23)), Math.max(64, window.innerHeight - 64))
   savePos()
+
+  if (showBurst) {
+    triggerReticleBurst(x, y)
+  } else {
+    clearReticleImmediately()
+  }
+
   auraActive.value = true
-  auraProgress.value = 1
-  playBurst(pos.x + 24, pos.y + 24)
   if (openPanel) {
-    anchorDrawer()
+    anchorDrawer(x, y)
     drawerOpen.value = true
   }
   auraTimer = window.setTimeout(() => {
     auraActive.value = false
-    auraProgress.value = 0
-  }, 1600)
+  }, 850)
 }
 
 function closeDrawer() {
+  clearReticleImmediately()
   drawerOpen.value = false
   clearTimeout(stowTimer)
   stowTimer = window.setTimeout(() => {
@@ -348,6 +351,7 @@ function closeDrawer() {
 }
 
 function stowNow() {
+  clearReticleImmediately()
   clearTimeout(stowTimer)
   drawerOpen.value = false
   stowed.value = true
@@ -369,20 +373,16 @@ function onFabPointerDown(e: PointerEvent) {
     const dx = ev.clientX - startX
     const dy = ev.clientY - startY
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true
-    pos.x = Math.min(Math.max(16, origX + dx), window.innerWidth - 64)
-    pos.y = Math.min(Math.max(64, origY + dy), window.innerHeight - 64)
-    if (drawerOpen.value) anchorDrawer()
+    pos.x = Math.min(Math.max(76, Math.round(origX + dx)), Math.max(76, window.innerWidth - 64))
+    pos.y = Math.min(Math.max(64, Math.round(origY + dy)), Math.max(64, window.innerHeight - 64))
   }
   const onUp = () => {
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
     savePos()
     if (!moved) {
-      if (drawerOpen.value) closeDrawer()
-      else {
-        anchorDrawer()
-        drawerOpen.value = true
-      }
+      anchorDrawer(pos.x + 23, pos.y + 23)
+      drawerOpen.value = true
     }
   }
   window.addEventListener('pointermove', onMove)
@@ -396,11 +396,15 @@ function onDrawerDragStart(e: PointerEvent) {
   const startY = e.clientY
   const origX = drawerPos.x
   const origY = drawerPos.y
+  const { w } = getDrawerSize()
+  isDraggingDrawer.value = true
+
   const onMove = (ev: PointerEvent) => {
-    drawerPos.x = Math.min(Math.max(12, origX + ev.clientX - startX), window.innerWidth - 408)
-    drawerPos.y = Math.min(Math.max(58, origY + ev.clientY - startY), window.innerHeight - 120)
+    drawerPos.x = Math.min(Math.max(12, Math.round(origX + ev.clientX - startX)), Math.max(12, window.innerWidth - w - 12))
+    drawerPos.y = Math.min(Math.max(58, Math.round(origY + ev.clientY - startY)), Math.max(58, window.innerHeight - 120))
   }
   const onUp = () => {
+    isDraggingDrawer.value = false
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
   }
@@ -411,46 +415,53 @@ function onDrawerDragStart(e: PointerEvent) {
 /* Long-press blank space anywhere to summon AI */
 function isBlankTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false
-  if (target.closest('button, a, input, textarea, select, [contenteditable], .vxe-table, .n-modal, .n-dialog, .ai-drawer, .ai-fab, .n-menu')) {
+  if (target.closest('button, a, input, textarea, select, [contenteditable], .vxe-table, .n-modal, .n-dialog, .ai-drawer, .ai-fab, .ai-edge-beacon, .n-menu, .ef-rail')) {
     return false
   }
   return true
 }
 
 function cancelHold() {
+  const wasHolding = holding
   holding = false
   clearTimeout(holdDelayTimer)
   cancelAnimationFrame(holdRaf)
-  if (!drawerOpen.value) {
-    auraActive.value = false
-    auraProgress.value = 0
-    summonCanvasActive.value = false
+  holdRaf = 0
+  if (wasHolding && reticle.phase === 'charging') {
+    clearReticleImmediately()
+    if (!drawerOpen.value) {
+      auraActive.value = false
+    }
   }
 }
 
 function onGlobalPointerDown(e: PointerEvent) {
-  if (e.button !== 0 || !isBlankTarget(e.target)) return
+  if (e.button !== 0 || drawerOpen.value || !isBlankTarget(e.target)) return
   holdOrigin = { x: e.clientX, y: e.clientY }
   holding = true
   holdDelayTimer = window.setTimeout(() => {
     if (!holding) return
     holdStart = performance.now()
     auraActive.value = true
-    summonCanvasActive.value = true
+    reticle.x = holdOrigin.x
+    reticle.y = holdOrigin.y
+    reticle.progress = 0
+    reticle.phase = 'charging'
+
     const tick = (now: number) => {
       if (!holding) return
-      const p = Math.min(1, (now - holdStart) / 380)
-      auraProgress.value = p
-      drawOrbFrame(holdOrigin.x, holdOrigin.y, p, 0, now)
+      const p = Math.min(1, (now - holdStart) / 360)
+      reticle.progress = p
       if (p >= 1) {
         holding = false
-        summonAt(holdOrigin.x, holdOrigin.y, true)
+        holdRaf = 0
+        summonAt(holdOrigin.x, holdOrigin.y, true, true)
       } else {
         holdRaf = requestAnimationFrame(tick)
       }
     }
     holdRaf = requestAnimationFrame(tick)
-  }, 110)
+  }, 120)
 }
 
 function onGlobalPointerMove(e: PointerEvent) {
@@ -461,16 +472,25 @@ function onGlobalPointerMove(e: PointerEvent) {
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && drawerOpen.value) {
+    e.preventDefault()
+    closeDrawer()
+    return
+  }
   if (e.altKey && e.key.toLowerCase() === 'a') {
     e.preventDefault()
     if (drawerOpen.value) closeDrawer()
-    else summonAt(pos.x + 24, pos.y + 24, true)
+    else summonAt(pos.x + 23, pos.y + 23, true, false)
   }
 }
 
 function onSummonEvent() {
-  if (drawerOpen.value) closeDrawer()
-  else summonAt(window.innerWidth - 68, window.innerHeight - 84, true)
+  if (drawerOpen.value) {
+    closeDrawer()
+  } else {
+    // Summon cleanly near top-right action trigger without a stray mid-screen circle
+    summonAt(window.innerWidth - 96, 86, true, false)
+  }
 }
 
 function scrollMsgs() {
@@ -523,6 +543,7 @@ onMounted(() => {
   window.addEventListener('pointermove', onGlobalPointerMove)
   window.addEventListener('pointerup', cancelHold)
   window.addEventListener('pointercancel', cancelHold)
+  window.addEventListener('blur', cancelHold)
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('resize', clampOnResize)
   window.addEventListener('local-it:summon-ai', onSummonEvent)
@@ -530,13 +551,14 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   cancelHold()
-  cancelAnimationFrame(glRaf)
+  clearReticleImmediately()
   clearTimeout(stowTimer)
   clearTimeout(auraTimer)
   window.removeEventListener('pointerdown', onGlobalPointerDown)
   window.removeEventListener('pointermove', onGlobalPointerMove)
   window.removeEventListener('pointerup', cancelHold)
   window.removeEventListener('pointercancel', cancelHold)
+  window.removeEventListener('blur', cancelHold)
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('resize', clampOnResize)
   window.removeEventListener('local-it:summon-ai', onSummonEvent)
@@ -544,8 +566,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* Endfield Full-Viewport Tactical Signal Perimeter Scan */
-.ai-screen-aura {
+/* Razor-Sharp 2px Endfield Hairline Perimeter Scan (No Blur Filter, Compositor Opacity Only) */
+.ai-perimeter-scan {
   position: fixed;
   inset: 0;
   pointer-events: none;
@@ -553,62 +575,98 @@ onBeforeUnmount(() => {
   opacity: 0;
   transition: opacity 220ms var(--ease-out);
 }
-.ai-screen-aura.active {
-  opacity: calc(0.28 + var(--aura-p, 1) * 0.72);
+.ai-perimeter-scan.active {
+  opacity: 0.92;
 }
-.ai-screen-aura::before,
-.ai-screen-aura::after {
+.ai-perimeter-scan::after {
   content: "";
   position: absolute;
   inset: 0;
+  padding: 2px;
   background: conic-gradient(
     from var(--siri-angle),
     #fffa00 0deg,
-    rgba(255, 250, 0, 0.12) 70deg,
-    #00e599 150deg,
-    rgba(255, 255, 255, 0.16) 235deg,
+    rgba(255, 250, 0, 0.08) 72deg,
+    #00e5ff 165deg,
+    rgba(255, 0, 153, 0.25) 245deg,
     #fffa00 360deg
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
           mask-composite: exclude;
-  animation: siriSpin 3.0s linear infinite;
 }
-.ai-screen-aura::before {
-  padding: 12px;
-  filter: blur(10px);
-  opacity: 0.55;
-}
-.ai-screen-aura::after {
-  padding: 2px;
-  opacity: 0.92;
+@media (prefers-reduced-motion: no-preference) {
+  .ai-perimeter-scan.active::after {
+    animation: siriSpin 2.6s linear infinite;
+  }
 }
 
-.ai-summon-gl {
+/* Crisp SVG Tactical Lock-On Reticle (Positioned via GPU translate3d) */
+.ai-reticle {
   position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100dvh;
+  top: 0;
+  left: 0;
+  width: 96px;
+  height: 96px;
+  margin-left: -48px;
+  margin-top: -48px;
   pointer-events: none;
-  z-index: var(--z-ai);
+  z-index: calc(var(--z-ai) + 2);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.reticle-svg {
+  display: block;
+  overflow: visible;
+}
+.reticle-brackets {
+  transform-origin: 48px 48px;
+}
+.reticle-tag {
+  position: absolute;
+  top: calc(100% + 2px);
+  padding: 2px 7px;
+  background: #141518;
+  color: #fffa00;
+  border: 1px solid rgba(255, 250, 0, 0.55);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+.ai-reticle.burst .reticle-svg {
+  animation: efReticleBurst 240ms var(--ease-out) forwards;
+}
+@keyframes efReticleBurst {
+  from {
+    opacity: 1;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.48);
+  }
 }
 
-/* Endfield Tactical Edge Micro-Beacon (Offset away from scrollbar gutter) */
+/* Endfield Tactical Edge Micro-Beacon */
 .ai-edge-beacon {
   position: fixed;
   z-index: var(--z-ai);
-  width: 24px;
-  height: 46px;
+  width: 22px;
+  height: 44px;
   border: 1px solid var(--border-strong);
-  background: #141518;
+  background: #15161a;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   padding: 0;
   clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  transition: transform 150ms var(--ease-out), border-color 150ms var(--ease-out);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease-out);
 }
 .ai-edge-beacon:hover {
   transform: translateX(-3px);
@@ -616,60 +674,65 @@ onBeforeUnmount(() => {
 }
 .beacon-core {
   width: 4px;
-  height: 20px;
-  background: linear-gradient(180deg, #fffa00 0 65%, #00e599 65% 100%);
+  height: 18px;
+  background: linear-gradient(180deg, #fffa00 0 68%, #48d2a0 68% 100%);
 }
 
-/* Draggable Endfield Chamfered Tactical Orb */
+/* Draggable Endfield Chamfered Tactical Orb (GPU translate3d positioning) */
 .ai-fab {
   position: fixed;
+  top: 0;
+  left: 0;
   z-index: var(--z-ai);
   width: 46px;
   height: 46px;
   border: 1px solid var(--ef-yellow);
-  background: #141518;
+  background: #15161a;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: grab;
   clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
   padding: 0;
   user-select: none;
   touch-action: none;
-  transition: transform 150ms var(--ease-out), border-color 150ms var(--ease-out);
+  transition: border-color 150ms var(--ease-out), opacity 150ms var(--ease-out);
 }
-.ai-fab:active { cursor: grabbing; transform: scale(0.94); }
-.ai-fab:hover { transform: scale(1.05); }
+.ai-fab:active { cursor: grabbing; }
+.ai-fab:hover .orb-sphere { transform: rotate(45deg) scale(1.12); }
 
 .orb-sphere {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   background: var(--ef-yellow);
   transform: rotate(45deg);
-  box-shadow: 0 0 12px rgba(255, 250, 0, 0.55);
   position: relative;
+  transition: transform 160ms var(--ease-out);
 }
 .orb-sphere::after {
   content: "";
   position: absolute;
   inset: 4px;
-  background: #141518;
+  background: #15161a;
 }
 
 /* Floating Endfield Chat Drawer */
 .ai-drawer {
   position: fixed;
   z-index: var(--z-ai);
-  width: 404px;
-  height: 510px;
-  max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 80px);
+  width: min(404px, calc(100vw - 24px));
+  height: min(510px, calc(100dvh - 76px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
   border-color: var(--border-strong);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
+  transform-origin: var(--origin-x, 85%) var(--origin-y, 85%);
+}
+.ai-drawer.dragging {
+  transition: none !important;
+  user-select: none;
 }
 .ai-drawer.aura-active {
   border-color: var(--ef-yellow);
@@ -678,6 +741,66 @@ onBeforeUnmount(() => {
   height: 3px;
   background: var(--ef-prism);
   flex-shrink: 0;
+  transform-origin: left;
+  animation: efTopBarSweep 280ms var(--ease-out) both;
+}
+@keyframes efTopBarSweep {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+/* Smooth Compositor-Only Enter/Exit Transitions */
+.ef-ai-panel-enter-active {
+  transition:
+    opacity 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ef-ai-panel-leave-active {
+  transition:
+    opacity 150ms cubic-bezier(0.4, 0, 1, 1),
+    transform 170ms cubic-bezier(0.4, 0, 1, 1);
+}
+.ef-ai-panel-enter-from,
+.ef-ai-panel-leave-to {
+  opacity: 0;
+  transform: translate3d(var(--enter-dx, 0px), var(--enter-dy, 12px), 0) scale(0.92);
+}
+
+.ef-fab-pop-enter-active,
+.ef-fab-pop-leave-active {
+  transition: opacity 150ms var(--ease-out);
+}
+.ef-fab-pop-enter-from,
+.ef-fab-pop-leave-to {
+  opacity: 0;
+}
+
+.ef-beacon-slide-enter-active,
+.ef-beacon-slide-leave-active {
+  transition: opacity 160ms var(--ease-out), transform 180ms var(--ease-out);
+}
+.ef-beacon-slide-enter-from,
+.ef-beacon-slide-leave-to {
+  opacity: 0;
+  transform: translateX(8px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ef-ai-panel-enter-active,
+  .ef-ai-panel-leave-active,
+  .ef-beacon-slide-enter-active,
+  .ef-beacon-slide-leave-active {
+    transition: opacity 110ms linear;
+  }
+  .ef-ai-panel-enter-from,
+  .ef-ai-panel-leave-to,
+  .ef-beacon-slide-enter-from,
+  .ef-beacon-slide-leave-to {
+    transform: none;
+  }
+  .ai-top-bar {
+    animation: none;
+  }
 }
 
 .ai-drawer-hd {
@@ -693,6 +816,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 .orb-mini {
   width: 24px;
@@ -711,16 +835,19 @@ onBeforeUnmount(() => {
   font-size: 13.5px;
   font-weight: 700;
   color: var(--ink);
+  white-space: nowrap;
 }
 .ai-hd-sub {
   font-size: 10px;
   letter-spacing: 0.08em;
   color: var(--muted);
+  white-space: nowrap;
 }
 .ai-hd-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 .ai-hd-btn {
   height: 24px;
@@ -730,6 +857,7 @@ onBeforeUnmount(() => {
   color: var(--text-2);
   font-size: 11.5px;
   cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
 }
 .ai-hd-btn:hover {
   background: var(--bg-hover);
@@ -794,6 +922,7 @@ onBeforeUnmount(() => {
   padding: 1px 5px;
   background: var(--ef-block-bg);
   color: var(--ef-block-ink);
+  flex-shrink: 0;
 }
 
 .ai-msg {

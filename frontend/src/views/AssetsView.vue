@@ -836,6 +836,7 @@ onMounted(() => {
 .hub-tabs {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 5px 8px;
 }

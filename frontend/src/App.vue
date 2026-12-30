@@ -176,15 +176,15 @@
                 <span class="topbar-rec mono">[ · REC · ]</span>
                 <span class="topbar-crumb mono">{{ currentSection }}</span>
                 <span class="topbar-sep" aria-hidden="true">//</span>
-                <h1 class="topbar-title">{{ pageTitle }}</h1>
+                <h1 class="topbar-title" :title="pageTitle">{{ pageTitle }}</h1>
               </div>
 
               <div class="topbar-actions">
                 <button
                   type="button"
-                  class="ef-top-btn"
+                  class="ef-top-btn ef-boot-btn"
                   title="重播终末地开屏动画"
-                  aria-label="重播开屏动画"
+                  aria-label="重播终末地开屏动画"
                   @click="replaySplash"
                 >
                   <span class="mono">BOOT</span>
@@ -197,7 +197,9 @@
                   @click="summonAi"
                 >
                   <span class="ai-cue-dot" aria-hidden="true" />
-                  <span>长按空白处呼出 AI</span>
+                  <span class="ai-label-long">长按空白处呼出 AI</span>
+                  <span class="ai-label-mid" aria-hidden="true">AI 助手</span>
+                  <span class="ai-label-short mono" aria-hidden="true">AI</span>
                 </button>
 
                 <button
@@ -206,7 +208,8 @@
                   :aria-label="store.theme === 'dark' ? '切换到工程白昼' : '切换到终端炭黑'"
                   @click="onToggleTheme($event)"
                 >
-                  {{ store.theme === 'dark' ? 'LIGHT // 工程白' : 'DARK // 终端黑' }}
+                  <span class="theme-label-long">{{ store.theme === 'dark' ? 'LIGHT // 工程白' : 'DARK // 终端黑' }}</span>
+                  <span class="theme-label-short" aria-hidden="true">{{ store.theme === 'dark' ? 'LIGHT' : 'DARK' }}</span>
                 </button>
               </div>
             </header>
@@ -819,32 +822,92 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 24px;
   background: var(--panel-solid);
   border-bottom: 1px solid var(--border);
   z-index: var(--z-sticky);
   position: relative;
+  container-type: inline-size;
+  container-name: topbar;
 }
-.topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.topbar-rec { font-size: 10.5px; letter-spacing: 0.1em; color: var(--muted); }
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.topbar-rec {
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .topbar-crumb {
-  font-size: 11px; letter-spacing: 0.1em; color: var(--text-2);
-  padding: 2px 7px; background: var(--bg-subtle); border: 1px solid var(--border);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: var(--text-2);
+  padding: 2px 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
-.topbar-sep { color: var(--muted); font-size: 11px; }
-.topbar-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--ink); }
+.topbar-sep {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.topbar-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 
-.topbar-actions { display: flex; align-items: center; gap: 8px; }
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
 .ef-top-btn {
-  height: 30px; padding: 0 10px; border: 1px solid var(--border);
-  background: transparent; color: var(--text-2); font-size: 11px; letter-spacing: 0.08em; cursor: pointer;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .ef-top-btn:hover { border-color: var(--border-strong); color: var(--ink); }
 
 .ai-cue-pill {
-  height: 30px; padding: 0 12px; border: 1px solid var(--border);
-  background: var(--bg-subtle); color: var(--text-2); font-size: 12px;
-  display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .ai-cue-pill:hover { border-color: var(--ef-yellow-border); color: var(--ink); }
 .ai-cue-dot {
@@ -853,20 +916,73 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   background: var(--ef-yellow);
   box-shadow: 0 0 0 1px rgba(20, 20, 20, 0.35);
   transform: rotate(45deg);
+  flex-shrink: 0;
+}
+.ai-label-mid,
+.ai-label-short,
+.theme-label-short {
+  display: none;
+  user-select: none;
 }
 
 .ef-theme-btn {
-  height: 30px; padding: 0 12px; border: 1px solid var(--border-strong);
-  background: var(--bg-subtle); color: var(--ink); font-size: 11px; font-weight: 600;
-  letter-spacing: 0.06em; cursor: pointer;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 .ef-theme-btn:hover { background: var(--ef-yellow); color: #141414; border-color: var(--ef-yellow); }
+
+/* Container-Query Progressive Topbar Adaptation (Zero Wrap/Clip at Any Pane Width) */
+@container topbar (max-width: 860px) {
+  .topbar-rec { display: none; }
+  .ai-label-long {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .ai-label-mid { display: inline; }
+}
+@container topbar (max-width: 680px) {
+  .topbar-crumb,
+  .topbar-sep { display: none; }
+  .theme-label-long {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .theme-label-short { display: inline; }
+}
+@container topbar (max-width: 500px) {
+  .ef-boot-btn { display: none; }
+  .ai-label-mid { display: none; }
+  .ai-label-short { display: inline; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; }
+  .ai-cue-pill { padding: 0 9px; gap: 6px; }
+  .ef-theme-btn { padding: 0 9px; }
+  .topbar-title { font-size: 14px; }
+}
 
 .app-content {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
   padding: 18px 24px 26px;
+}
+@media (max-width: 680px) {
+  .app-topbar { padding: 0 12px; gap: 8px; }
+  .app-content { padding: 14px 12px 22px; }
 }
 
 .cmd-hd {
