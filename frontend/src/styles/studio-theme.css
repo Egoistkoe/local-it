@@ -1,0 +1,276 @@
+/* ==========================================================================
+   local-it v3.0 · ARKNIGHTS: ENDFIELD Industrial Tactical Design System
+   Stark Charcoal / Engineering Blueprint White + #FFFA00 Signal Yellow
+   Sharp 0-2px Geometry · Chamfered Accents · Hairline Grids · CMY Prism
+   ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-nav: 20;
+  --z-ai: 45;
+  --z-modal: 60;
+  --z-toast: 80;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 130ms;
+  --dur-base: 180ms;
+
+  --radius-sm: 0px;
+  --radius-md: 2px;
+  --radius-lg: 2px;
+  --radius-xl: 2px;
+
+  --ef-yellow: #fffa00;
+  --ef-yellow-soft: rgba(255, 250, 0, 0.14);
+  --ef-yellow-border: rgba(255, 250, 0, 0.55);
+  --ef-prism: linear-gradient(90deg, #ff1aac 0 33.3%, #00ffa2 33.3% 66.6%, #fffa00 66.6% 100%);
+
+  --font-sans: "Inter", "Geist", "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Geist Mono", "SF Mono", Consolas, monospace;
+}
+
+/* ENDFIELD TERMINAL DARK (Default) */
+:root:has(> head > meta[name="color-scheme"][content="dark"]),
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1013;
+  --bg-subtle: #16181c;
+  --bg-elev: #141518;
+  --bg-hover: #1e2026;
+  --panel: #141518;
+  --panel-solid: #141518;
+  --border: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.26);
+  --rim-top: rgba(255, 255, 255, 0.06);
+
+  --ink: #ffffff;
+  --ink-secondary: #9ca3af;
+  --text: #e4e4e7;
+  --text-2: #9ca3af;
+  --muted: #6b7280;
+  --bg-elevated: #141518;
+
+  /* Single Industrial Accent */
+  --accent: #fffa00;
+  --accent-ink: #141414;
+  --accent-soft: rgba(255, 250, 0, 0.11);
+  --accent-border: rgba(255, 250, 0, 0.45);
+
+  --ef-block-bg: #26282e;
+  --ef-block-ink: #fffa00;
+  --ef-stripe-a: #1c1d22;
+  --ef-stripe-b: transparent;
+  --grid-line: rgba(255, 255, 255, 0.045);
+
+  --success: #00e599;
+  --success-bg: rgba(0, 229, 153, 0.12);
+  --warn: #fffa00;
+  --warn-bg: rgba(255, 250, 0, 0.12);
+  --danger: #ff3b5c;
+  --danger-bg: rgba(255, 59, 92, 0.13);
+
+  /* vxe-table v4.24 Endfield Dark */
+  --vxe-ui-layout-background-color: #111216;
+  --vxe-ui-table-header-background-color: #181a20;
+  --vxe-ui-table-row-striped-background-color: #14151a;
+  --vxe-ui-table-row-hover-background-color: rgba(255, 250, 0, 0.06);
+  --vxe-ui-table-row-current-background-color: rgba(255, 250, 0, 0.11);
+  --vxe-ui-table-border-color: rgba(255, 255, 255, 0.09);
+  --vxe-ui-font-color: #e4e4e7;
+  --vxe-ui-table-header-font-color: #a1a1aa;
+  --vxe-ui-input-background-color: #181a20;
+  --vxe-ui-input-border-color: #fffa00;
+}
+
+/* ENDFIELD BLUEPRINT LIGHT */
+:root:has(> head > meta[name="color-scheme"][content="light"]),
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eceeef;
+  --bg-subtle: #f4f5f6;
+  --bg-elev: #ffffff;
+  --bg-hover: #e5e7eb;
+  --panel: #ffffff;
+  --panel-solid: #ffffff;
+  --border: rgba(20, 20, 20, 0.12);
+  --border-strong: rgba(20, 20, 20, 0.28);
+  --rim-top: rgba(255, 255, 255, 0.9);
+
+  --ink: #141414;
+  --ink-secondary: #525866;
+  --text: #1f2328;
+  --text-2: #525866;
+  --muted: #767d8a;
+  --bg-elevated: #ffffff;
+
+  /* Crisp Charcoal Primary + #FFFA00 Hazard Highlight */
+  --accent: #141414;
+  --accent-ink: #fffa00;
+  --accent-soft: rgba(255, 250, 0, 0.32);
+  --accent-border: rgba(20, 20, 20, 0.42);
+
+  --ef-block-bg: #d9d9d9;
+  --ef-block-ink: #141414;
+  --ef-stripe-a: rgba(20, 20, 20, 0.055);
+  --ef-stripe-b: transparent;
+  --grid-line: rgba(20, 20, 20, 0.055);
+
+  --success: #047857;
+  --success-bg: #ecfdf5;
+  --warn: #a16207;
+  --warn-bg: #fefce8;
+  --danger: #dc2626;
+  --danger-bg: #fef2f2;
+
+  /* vxe-table Endfield Light */
+  --vxe-ui-layout-background-color: #ffffff;
+  --vxe-ui-table-header-background-color: #f4f5f6;
+  --vxe-ui-table-row-striped-background-color: #fafafa;
+  --vxe-ui-table-row-hover-background-color: rgba(255, 250, 0, 0.16);
+  --vxe-ui-table-row-current-background-color: rgba(255, 250, 0, 0.28);
+  --vxe-ui-table-border-color: rgba(20, 20, 20, 0.1);
+  --vxe-ui-font-color: #141414;
+  --vxe-ui-table-header-font-color: #525866;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Fading Engineering Coordinate Grid Backdrop (Endfield decoLine style) */
+.ambient-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-base);
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 72px 72px;
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0.35) 58%, transparent 92%);
+  -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0.35) 58%, transparent 92%);
+}
+
+h1, h2, h3, h4 {
+  color: var(--ink);
+  text-wrap: balance;
+}
+p {
+  text-wrap: pretty;
+}
+
+.mono { font-family: var(--font-mono); }
+.tnum { font-variant-numeric: tabular-nums; }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Endfield Sharp Industrial Surface Card */
+.surface-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  position: relative;
+}
+
+/* 45-Degree Chamfered Industrial Container */
+.ef-chamfer {
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+}
+
+/* -45deg Diagonal Industrial Stripe Texture */
+.ef-stripes {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--ef-stripe-a),
+    var(--ef-stripe-a) 4px,
+    var(--ef-stripe-b) 4px,
+    var(--ef-stripe-b) 8px
+  );
+}
+
+/* Signature CMY Optical Calibration Strip */
+.ef-prism-bar {
+  height: 3px;
+  width: 36px;
+  background: var(--ef-prism);
+  flex-shrink: 0;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: var(--ef-yellow);
+  flex-shrink: 0;
+}
+
+.kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+/* vxe-table Endfield Sharp Styling + Yellow Selected Row Marker */
+.vxe-table--render-default {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.vxe-table--render-default .vxe-header--column {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.vxe-table--render-default .vxe-body--row.row--current td:first-child {
+  box-shadow: inset 3px 0 0 var(--ef-yellow);
+}
+
+/* Crisp Snappy Route Transition */
+.page-fade-enter-active,
+.page-fade-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.page-fade-enter-from,
+.page-fade-leave-to {
+  opacity: 0;
+}
+
+@property --siri-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@keyframes siriSpin {
+  to { --siri-angle: 360deg; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade-enter-active,
+  .page-fade-leave-active {
+    transition: none;
+  }
+}
