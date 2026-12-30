@@ -8,6 +8,7 @@
       :can-write="store.canWrite"
       :is-admin="store.isAdmin"
       :saved-views="savedViews"
+      :action-width="112"
       @search="(q) => { query = q; load() }"
       @view-change="onViewChange"
       @refresh="load"
@@ -30,7 +31,7 @@
     </ExcelLedgerGrid>
 
     <!-- Endfield Weak-Anchor Create GMP Drawer -->
-    <n-drawer v-model:show="showCreate" :width="500" placement="right">
+    <n-drawer v-model:show="showCreate" :width="540" placement="right">
       <div class="ef-drawer-shell">
         <div class="ef-drawer-prism" />
         <header class="ef-drawer-head ef-stripes">
@@ -46,59 +47,99 @@
 
         <form id="create-gmp-form" class="ef-drawer-body" @submit.prevent="submitCreate">
           <div class="ef-cell">
-            <label class="ef-lbl">计算机资产号（支持搜总资产固资号 / SN，也可手输）<span class="req-star">*</span></label>
-            <n-select
-              :value="gmpForm.asset_tag || null"
-              size="small"
-              filterable
-              remote
-              tag
-              clearable
-              :loading="anchorSearching"
-              :options="anchorOptions"
-              placeholder="搜索总资产固资号 / SN / 名称，或直接输入外部编号..."
-              @search="searchAnchorAssets"
-              @focus="() => { if (!anchorPool.length) searchAnchorAssets('') }"
-              @update:value="onPickAnchor"
-            />
-            <div v-if="pickedAnchor" class="anchor-hit mono">
-              已锚定主资产：<b>{{ pickedAnchor.name || pickedAnchor.model }}</b> · SN: {{ pickedAnchor.serial_number || '—' }} · [{{ pickedAnchor.status }}]
+            <label class="ef-lbl">计算机资产号（支持搜总资产固资号 / SN，也可手输或扫码）<span class="req-star">*</span></label>
+            <div class="lookup-row">
+              <n-select
+                :value="gmpForm.asset_tag || null"
+                size="small"
+                filterable
+                remote
+                tag
+                clearable
+                :loading="anchorSearching"
+                :options="anchorOptions"
+                placeholder="搜索总资产固资号 / SN / 名称，或直接输入编号..."
+                @search="searchAnchorAssets"
+                @focus="() => { if (!anchorPool.length) searchAnchorAssets('') }"
+                @update:value="onPickAnchor"
+              />
+              <button type="button" class="lookup-btn" :disabled="lookingUp" @click="lookupMasterAsset(true)">
+                {{ lookingUp ? '查询中...' : '⚡ 自动带出' }}
+              </button>
             </div>
-            <div v-else-if="gmpForm.asset_tag" class="anchor-miss">
+            <div v-if="resolvedAnchor" class="anchor-hit mono">
+              <div class="anchor-hit-top">
+                <span>
+                  ✓ 已{{ resolvedAnchor.match_by === 'serial_number' ? '按 SN' : '按固资号' }}匹配主资产：<b>{{ resolvedAnchor.asset_tag }}</b> · {{ resolvedAnchor.name || resolvedAnchor.model || '—' }} · [{{ resolvedAnchor.status || '在库' }}]
+                </span>
+                <button type="button" class="anchor-sync-btn" @click="applyMasterToGmp(resolvedAnchor, true)">覆盖重填</button>
+              </div>
+              <div v-if="lastFilledLabels.length" class="anchor-filled-hint">
+                已自动带出：{{ lastFilledLabels.join('、') }}
+              </div>
+            </div>
+            <div v-else-if="gmpForm.asset_tag || gmpForm.serial_number" class="anchor-miss">
               未匹配到总资产，将以弱锚定独立入账（后续总资产补录后自动关联）
             </div>
           </div>
 
           <div class="ef-two">
             <div class="ef-cell">
-              <label class="ef-lbl">Hostname</label>
-              <n-input v-model:value="gmpForm.hostname" size="small" placeholder="例如：WX-GMP-HPLC01" />
+              <label class="ef-lbl">序列号 (SN 备用锚点 · 失焦自动带出)</label>
+              <n-input
+                v-model:value="gmpForm.serial_number"
+                size="small"
+                placeholder="输入/扫入 SN 也可反查固资号与型号"
+                @blur="lookupMasterAsset(false)"
+              />
             </div>
             <div class="ef-cell">
-              <label class="ef-lbl">IP 地址</label>
-              <n-input v-model:value="gmpForm.ip_address" size="small" placeholder="例如：10.10.20.31" />
+              <label class="ef-lbl">Hostname</label>
+              <n-input v-model:value="gmpForm.hostname" size="small" placeholder="例如：WX-GMP-HPLC01" />
             </div>
           </div>
 
           <div class="ef-two">
             <div class="ef-cell">
-              <label class="ef-lbl">序列号 (SN 备用锚点)</label>
-              <n-input v-model:value="gmpForm.serial_number" size="small" placeholder="选总资产自动带出，也可手填" />
+              <label class="ef-lbl">IP 地址</label>
+              <n-input v-model:value="gmpForm.ip_address" size="small" placeholder="例如：10.10.20.31" />
             </div>
             <div class="ef-cell">
               <label class="ef-lbl">型号</label>
-              <n-input v-model:value="gmpForm.model" size="small" placeholder="选总资产自动带出" />
+              <n-input v-model:value="gmpForm.model" size="small" placeholder="匹配主资产自动带出" />
             </div>
           </div>
 
           <div class="ef-two">
             <div class="ef-cell">
               <label class="ef-lbl">部门</label>
-              <n-input v-model:value="gmpForm.department" size="small" placeholder="选总资产自动带出" />
+              <n-input v-model:value="gmpForm.department" size="small" placeholder="匹配主资产自动带出" />
             </div>
             <div class="ef-cell">
               <label class="ef-lbl">基地位置</label>
-              <n-input v-model:value="gmpForm.location" size="small" placeholder="选总资产自动带出" />
+              <n-input v-model:value="gmpForm.location" size="small" placeholder="匹配主资产自动带出" />
+            </div>
+          </div>
+
+          <div v-if="gmpCustomCols.length" class="ef-two">
+            <div v-for="c in gmpCustomCols" :key="c.key" class="ef-cell">
+              <label class="ef-lbl">{{ c.label }}</label>
+              <n-input
+                size="small"
+                :value="gmpForm.custom_fields[c.field_key] || ''"
+                :placeholder="`输入${c.label}`"
+                @update:value="(v) => { gmpForm.custom_fields[c.field_key] = v }"
+              />
+            </div>
+          </div>
+
+          <div v-if="resolvedAnchor && refLayoutCols.length" class="ref-preview-box">
+            <div class="ref-preview-title mono">LIVE VLOOKUP // 主资产实时引用列预览</div>
+            <div class="ref-preview-grid">
+              <div v-for="rc in refLayoutCols" :key="rc.key" class="ref-preview-item">
+                <span class="ref-preview-k">{{ rc.label }}</span>
+                <span class="ref-preview-v">{{ resolveRef(resolvedAnchor, rc.ref_key) || '—' }}</span>
+              </div>
             </div>
           </div>
 
@@ -145,7 +186,20 @@ const showCreate = ref(false)
 const submitting = ref(false)
 const anchorPool = ref<any[]>([])
 const anchorSearching = ref(false)
-const gmpForm = reactive({
+const lookingUp = ref(false)
+const resolvedAnchor = ref<Record<string, any> | null>(null)
+const lastFilledLabels = ref<string[]>([])
+const gmpForm = reactive<{
+  asset_tag: string
+  hostname: string
+  ip_address: string
+  serial_number: string
+  model: string
+  department: string
+  location: string
+  notes: string
+  custom_fields: Record<string, string>
+}>({
   asset_tag: '',
   hostname: '',
   ip_address: '',
@@ -154,7 +208,32 @@ const gmpForm = reactive({
   department: '',
   location: '',
   notes: '',
+  custom_fields: {},
 })
+
+const gmpCustomCols = computed(() =>
+  layoutItems.value
+    .filter((c) => c.is_custom || String(c.key || '').startsWith('cf:'))
+    .map((c) => ({ ...c, field_key: cfKeyOf(c) }))
+)
+
+const refLayoutCols = computed(() =>
+  layoutItems.value
+    .filter((c) => c.is_ref || String(c.key || '').startsWith('ref:'))
+    .map((c) => ({ ...c, ref_key: c.ref_key || String(c.key || '').replace(/^ref:/, '') }))
+)
+
+function normLabel(s: string): string {
+  return String(s || '').trim().toLowerCase().replace(/（/g, '(').replace(/）/g, ')').replace(/\s+/g, '')
+}
+
+function resolveRef(asset: Record<string, any> | null | undefined, refKey: string): string {
+  if (!asset || !refKey) return ''
+  const rv = asset.ref_values || {}
+  if (refKey in rv) return String(rv[refKey] ?? '')
+  if (refKey.startsWith('cf:') && refKey.slice(3) in rv) return String(rv[refKey.slice(3)] ?? '')
+  return String(asset[refKey] ?? '')
+}
 
 const anchorOptions = computed(() =>
   anchorPool.value.map((a) => {
@@ -162,12 +241,6 @@ const anchorOptions = computed(() =>
     return { label: parts.join(' · '), value: a.asset_tag }
   })
 )
-
-const pickedAnchor = computed(() => {
-  const t = String(gmpForm.asset_tag || '').trim()
-  if (!t) return null
-  return anchorPool.value.find((a) => a.asset_tag === t || (a.serial_number && a.serial_number === t)) || null
-})
 
 async function searchAnchorAssets(kw = '') {
   anchorSearching.value = true
@@ -178,16 +251,78 @@ async function searchAnchorAssets(kw = '') {
   finally { anchorSearching.value = false }
 }
 
-function onPickAnchor(val: string | null) {
-  const t = String(val || '').trim()
-  gmpForm.asset_tag = t
-  const matched = anchorPool.value.find((a) => a.asset_tag === t)
-  if (matched) {
-    if (!gmpForm.serial_number && matched.serial_number) gmpForm.serial_number = matched.serial_number
-    if (!gmpForm.model && matched.model) gmpForm.model = matched.model
-    if (!gmpForm.department && matched.department) gmpForm.department = matched.department
-    if (!gmpForm.location && matched.location) gmpForm.location = matched.location
+function applyMasterToGmp(asset: Record<string, any>, overwrite = false) {
+  const filled: string[] = []
+  const rv = asset.ref_values || {}
+  const bl = asset.by_label || {}
+  const setIf = (key: 'asset_tag' | 'serial_number' | 'model' | 'department' | 'location' | 'hostname', label: string, val: string) => {
+    if (!val) return
+    if (overwrite || !String(gmpForm[key] || '').trim()) {
+      gmpForm[key] = val
+      filled.push(label)
+    }
   }
+  setIf('asset_tag', '固资号', String(asset.asset_tag || '').trim())
+  setIf('serial_number', 'SN', String(asset.serial_number || '').trim())
+  setIf('model', '型号', String(rv.model || asset.model || bl['型号'] || '').trim())
+  setIf('department', '部门', String(rv.department || asset.department || bl['部门'] || '').trim())
+  setIf('location', '位置', String(rv.location || asset.location || bl['位置'] || '').trim())
+  let hostVal = String(rv.hostname || rv['cf:hostname'] || bl['hostname'] || bl['主机名'] || bl['计算机名'] || '').trim()
+  if (!hostVal) {
+    for (const [lblKey, v] of Object.entries(bl)) {
+      if ((lblKey.includes('主机名') || lblKey.includes('hostname')) && String(v || '').trim()) {
+        hostVal = String(v).trim()
+        break
+      }
+    }
+  }
+  setIf('hostname', 'Hostname', hostVal)
+
+  for (const c of gmpCustomCols.value) {
+    const candidate = String(
+      rv[c.field_key] || rv[`cf:${c.field_key}`] || bl[normLabel(c.label)] || ''
+    ).trim()
+    if (candidate && (overwrite || !String(gmpForm.custom_fields[c.field_key] || '').trim())) {
+      gmpForm.custom_fields[c.field_key] = candidate
+      filled.push(c.label)
+    }
+  }
+  lastFilledLabels.value = filled
+}
+
+async function lookupMasterAsset(forceNotify = false) {
+  const tag = String(gmpForm.asset_tag || '').trim()
+  const sn = String(gmpForm.serial_number || '').trim()
+  if (!tag && !sn) {
+    resolvedAnchor.value = null
+    lastFilledLabels.value = []
+    if (forceNotify) msg.info('请先输入固资号或 SN 码')
+    return
+  }
+  lookingUp.value = true
+  try {
+    const res = await api(`/api/assets/lookup?asset_tag=${encodeURIComponent(tag)}&serial_number=${encodeURIComponent(sn)}`)
+    if (res?.found && res.asset) {
+      resolvedAnchor.value = res.asset
+      applyMasterToGmp(res.asset, forceNotify)
+      if (forceNotify) {
+        msg.success(`已匹配主资产 ${res.asset.asset_tag}，带出 ${lastFilledLabels.value.length} 项字段`)
+      }
+    } else {
+      resolvedAnchor.value = null
+      lastFilledLabels.value = []
+      if (forceNotify) msg.warning('未在资产台账中匹配到该固资号或 SN 码')
+    }
+  } catch (e: any) {
+    if (forceNotify) msg.error(e.message)
+  } finally {
+    lookingUp.value = false
+  }
+}
+
+async function onPickAnchor(val: string | null) {
+  gmpForm.asset_tag = String(val || '').trim()
+  await lookupMasterAsset(false)
 }
 
 function openAnchor(asset: Record<string, any>) {
@@ -242,6 +377,18 @@ const columns = computed<GridColumn[]>(() => {
   const cols: GridColumn[] = []
   for (const item of layoutItems.value) {
     if (item.visible === false) continue
+    const isRef = item.is_ref || String(item.key || '').startsWith('ref:')
+    if (isRef) {
+      const rk = item.ref_key || String(item.key || '').replace(/^ref:/, '')
+      cols.push({
+        field: `ref__${rk}`,
+        title: item.label || rk,
+        width: 130,
+        editable: false,
+        isRef: true,
+      })
+      continue
+    }
     const isCf = item.is_custom || String(item.key).startsWith('cf:')
     const field = isCf ? `cf__${cfKeyOf(item)}` : item.key
     cols.push({
@@ -261,6 +408,9 @@ const flatRows = computed(() =>
     const cf = r.custom_fields || {}
     for (const [k, v] of Object.entries(cf)) {
       flat[`cf__${k}`] = v
+    }
+    for (const rc of refLayoutCols.value) {
+      flat[`ref__${rc.ref_key}`] = resolveRef(r.linked_asset, rc.ref_key)
     }
     return flat
   })
@@ -289,10 +439,11 @@ async function load() {
 }
 
 async function onCellSave({ row, field }: { row: any; field: string }) {
+  if (field.startsWith('ref__')) return
   const payload: Record<string, any> = {}
   const mergedCf: Record<string, any> = { ...(row.custom_fields || {}) }
   for (const [k, v] of Object.entries(row)) {
-    if (k.startsWith('_') || k === 'custom_fields' || k === 'linked_asset') continue
+    if (k.startsWith('_') || k.startsWith('ref__') || k === 'custom_fields' || k === 'linked_asset') continue
     if (k.startsWith('cf__')) {
       mergedCf[k.slice(4)] = v == null ? '' : String(v)
     } else {
@@ -312,6 +463,8 @@ async function onCellSave({ row, field }: { row: any; field: string }) {
 }
 
 function openCreate() {
+  resolvedAnchor.value = null
+  lastFilledLabels.value = []
   Object.assign(gmpForm, {
     asset_tag: '',
     hostname: '',
@@ -321,6 +474,7 @@ function openCreate() {
     department: '',
     location: '',
     notes: '',
+    custom_fields: {},
   })
   searchAnchorAssets('')
   showCreate.value = true
@@ -330,7 +484,7 @@ async function submitCreate() {
   if (!String(gmpForm.asset_tag || '').trim()) return msg.warning('计算机资产号不能为空')
   submitting.value = true
   try {
-    await jsonPost('/api/gmp', { ...gmpForm })
+    await jsonPost('/api/gmp', { ...gmpForm, custom_fields: { ...gmpForm.custom_fields } })
     showCreate.value = false
     msg.success('已创建 GMP 记录')
     load()
@@ -364,14 +518,21 @@ onMounted(load)
   color: var(--text);
   border-left: 1px solid var(--border-strong);
   overflow-x: hidden;
+  box-sizing: border-box;
 }
-.ef-drawer-prism { height: 3px; background: var(--ef-prism); }
+.ef-drawer-shell * {
+  box-sizing: border-box;
+}
+.ef-drawer-prism { height: 3px; background: var(--ef-prism); flex-shrink: 0; }
 .ef-drawer-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 14px 20px;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  min-width: 0;
 }
 .ef-drawer-eyebrow {
   display: flex;
@@ -389,18 +550,109 @@ onMounted(load)
   color: var(--text-2);
   width: 28px;
   height: 28px;
+  flex-shrink: 0;
   cursor: pointer;
 }
 .ef-drawer-body {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
-.ef-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.ef-cell { display: flex; flex-direction: column; gap: 5px; }
+.lookup-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.lookup-row > :first-child { flex: 1; min-width: 0; max-width: 100%; overflow: hidden; }
+.lookup-row :deep(.n-select),
+.lookup-row :deep(.n-base-selection) { min-width: 0; max-width: 100%; }
+.lookup-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.lookup-btn:hover { background: var(--ef-yellow); color: #141414; }
+.anchor-hit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.anchor-sync-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 11px;
+  padding: 2px 7px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.anchor-filled-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-2);
+  word-break: break-word;
+}
+.ref-preview-box {
+  border: 1px dashed color-mix(in srgb, var(--info) 45%, var(--border));
+  background: var(--bg-subtle);
+  padding: 10px 12px;
+  min-width: 0;
+}
+.ref-preview-title {
+  font-size: 10.5px;
+  color: var(--info);
+  letter-spacing: 0.06em;
+  margin-bottom: 8px;
+}
+.ref-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+.ref-preview-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.ref-preview-k { color: var(--muted); flex-shrink: 0; }
+.ref-preview-v { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ef-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.ef-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+}
+.ef-cell :deep(.n-input),
+.ef-cell :deep(.n-select) {
+  width: 100%;
+  min-width: 0;
+}
 .ef-lbl { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .req-star { color: var(--danger); }
 .anchor-hit {

@@ -7,6 +7,7 @@
       :loading="loading"
       :can-write="store.canWrite"
       :is-admin="store.isAdmin"
+      :action-width="112"
       @search="(q) => { query = q; load() }"
       @refresh="load"
       @create="openCreate"
@@ -28,7 +29,7 @@
     </ExcelLedgerGrid>
 
     <!-- Endfield Weak-Anchor Create Dynamic Ledger Record Drawer -->
-    <n-drawer v-model:show="showCreate" :width="480" placement="right">
+    <n-drawer v-model:show="showCreate" :width="520" placement="right">
       <div class="ef-drawer-shell">
         <div class="ef-drawer-prism" />
         <header class="ef-drawer-head ef-stripes">
@@ -44,23 +45,36 @@
 
         <form id="create-dyn-form" class="ef-drawer-body" @submit.prevent="submitCreate">
           <div class="ef-cell">
-            <label class="ef-lbl">编号 / 固资号（支持搜总资产固资号 / SN，也可手输）<span class="req-star">*</span></label>
-            <n-select
-              :value="dynForm.asset_tag || null"
-              size="small"
-              filterable
-              remote
-              tag
-              clearable
-              :loading="anchorSearching"
-              :options="anchorOptions"
-              placeholder="搜索总资产固资号 / SN / 名称，或直接输入编号..."
-              @search="searchAnchorAssets"
-              @focus="() => { if (!anchorPool.length) searchAnchorAssets('') }"
-              @update:value="(v) => { dynForm.asset_tag = v == null ? '' : String(v) }"
-            />
-            <div v-if="pickedAnchor" class="anchor-hit mono">
-              已锚定主资产：<b>{{ pickedAnchor.name || pickedAnchor.model }}</b> · SN: {{ pickedAnchor.serial_number || '—' }} · [{{ pickedAnchor.status }}]
+            <label class="ef-lbl">编号 / 固资号（支持搜总资产固资号 / SN，也可手输或扫码）<span class="req-star">*</span></label>
+            <div class="lookup-row">
+              <n-select
+                :value="dynForm.asset_tag || null"
+                size="small"
+                filterable
+                remote
+                tag
+                clearable
+                :loading="anchorSearching"
+                :options="anchorOptions"
+                placeholder="搜索总资产固资号 / SN / 名称，或直接输入编号..."
+                @search="searchAnchorAssets"
+                @focus="() => { if (!anchorPool.length) searchAnchorAssets('') }"
+                @update:value="onPickAnchor"
+              />
+              <button type="button" class="lookup-btn" :disabled="lookingUp" @click="lookupMasterAsset(true)">
+                {{ lookingUp ? '查询中...' : '⚡ 自动带出' }}
+              </button>
+            </div>
+            <div v-if="resolvedAnchor" class="anchor-hit mono">
+              <div class="anchor-hit-top">
+                <span>
+                  ✓ 已{{ resolvedAnchor.match_by === 'serial_number' ? '按 SN' : '按固资号' }}匹配主资产：<b>{{ resolvedAnchor.asset_tag }}</b> · {{ resolvedAnchor.name || resolvedAnchor.model || '—' }} · [{{ resolvedAnchor.status || '在库' }}]
+                </span>
+                <button type="button" class="anchor-sync-btn" @click="applyMasterToDyn(resolvedAnchor, true)">覆盖重填</button>
+              </div>
+              <div v-if="lastFilledLabels.length" class="anchor-filled-hint">
+                已自动带出：{{ lastFilledLabels.join('、') }}
+              </div>
             </div>
             <div v-else-if="dynForm.asset_tag" class="anchor-miss">
               未匹配到总资产，将以弱锚定独立入账（后续总资产补录后自动关联）
@@ -68,7 +82,10 @@
           </div>
 
           <div v-for="c in customCols" :key="c.key" class="ef-cell">
-            <label class="ef-lbl">{{ c.label }}</label>
+            <label class="ef-lbl">
+              {{ c.label }}
+              <span v-if="isSnCol(c)" class="sn-hint">（失焦可反查主资产）</span>
+            </label>
             <n-select
               v-if="c.field_type === 'select' && Array.isArray(c.options) && c.options.length"
               :value="dynForm.custom_fields[c.field_key] || null"
@@ -86,7 +103,18 @@
               :value="dynForm.custom_fields[c.field_key] || ''"
               :placeholder="`输入${c.label}`"
               @update:value="(v) => { dynForm.custom_fields[c.field_key] = v }"
+              @blur="() => { if (isSnCol(c)) lookupMasterAsset(false) }"
             />
+          </div>
+
+          <div v-if="resolvedAnchor && refLayoutCols.length" class="ref-preview-box">
+            <div class="ref-preview-title mono">LIVE VLOOKUP // 主资产实时引用列预览</div>
+            <div class="ref-preview-grid">
+              <div v-for="rc in refLayoutCols" :key="rc.key" class="ref-preview-item">
+                <span class="ref-preview-k">{{ rc.label }}</span>
+                <span class="ref-preview-v">{{ resolveRef(resolvedAnchor, rc.ref_key) || '—' }}</span>
+              </div>
+            </div>
           </div>
         </form>
 
@@ -129,17 +157,46 @@ const showCreate = ref(false)
 const submitting = ref(false)
 const anchorPool = ref<any[]>([])
 const anchorSearching = ref(false)
+const lookingUp = ref(false)
+const resolvedAnchor = ref<Record<string, any> | null>(null)
+const lastFilledLabels = ref<string[]>([])
 const dynForm = reactive<{ asset_tag: string; custom_fields: Record<string, string> }>({
   asset_tag: '',
   custom_fields: {},
 })
 
-const customCols = computed(() =>
-  layoutCols.value.filter((c) => c.key !== 'asset_tag').map((c) => ({
-    ...c,
-    field_key: c.field_key || String(c.key || '').replace(/^cf:/, ''),
-  }))
+const refLayoutCols = computed(() =>
+  layoutCols.value
+    .filter((c) => c.is_ref || String(c.key || '').startsWith('ref:'))
+    .map((c) => ({ ...c, ref_key: c.ref_key || String(c.key || '').replace(/^ref:/, '') }))
 )
+
+const customCols = computed(() =>
+  layoutCols.value
+    .filter((c) => c.key !== 'asset_tag' && !c.is_ref && !String(c.key || '').startsWith('ref:'))
+    .map((c) => ({
+      ...c,
+      field_key: c.field_key || String(c.key || '').replace(/^cf:/, ''),
+    }))
+)
+
+function normLabel(s: string): string {
+  return String(s || '').trim().toLowerCase().replace(/（/g, '(').replace(/）/g, ')').replace(/\s+/g, '')
+}
+
+function isSnCol(c: any): boolean {
+  const fk = String(c.field_key || '').toLowerCase()
+  const lb = normLabel(c.label)
+  return fk === 'serial_number' || fk === 'sn' || lb.includes('序列号') || lb === 'sn' || lb === 'sn码'
+}
+
+function resolveRef(asset: Record<string, any> | null | undefined, refKey: string): string {
+  if (!asset || !refKey) return ''
+  const rv = asset.ref_values || {}
+  if (refKey in rv) return String(rv[refKey] ?? '')
+  if (refKey.startsWith('cf:') && refKey.slice(3) in rv) return String(rv[refKey.slice(3)] ?? '')
+  return String(asset[refKey] ?? '')
+}
 
 const anchorOptions = computed(() =>
   anchorPool.value.map((a) => {
@@ -147,12 +204,6 @@ const anchorOptions = computed(() =>
     return { label: parts.join(' · '), value: a.asset_tag }
   })
 )
-
-const pickedAnchor = computed(() => {
-  const t = String(dynForm.asset_tag || '').trim()
-  if (!t) return null
-  return anchorPool.value.find((a) => a.asset_tag === t || (a.serial_number && a.serial_number === t)) || null
-})
 
 async function searchAnchorAssets(kw = '') {
   anchorSearching.value = true
@@ -163,6 +214,71 @@ async function searchAnchorAssets(kw = '') {
   finally { anchorSearching.value = false }
 }
 
+function findSnInputVal(): string {
+  for (const c of customCols.value) {
+    if (isSnCol(c)) {
+      const v = String(dynForm.custom_fields[c.field_key] || '').trim()
+      if (v) return v
+    }
+  }
+  return ''
+}
+
+function applyMasterToDyn(asset: Record<string, any>, overwrite = false) {
+  const filled: string[] = []
+  const rv = asset.ref_values || {}
+  const bl = asset.by_label || {}
+  if (asset.asset_tag && (overwrite || !String(dynForm.asset_tag || '').trim())) {
+    dynForm.asset_tag = String(asset.asset_tag)
+    filled.push('固资号')
+  }
+  for (const c of customCols.value) {
+    const candidate = String(
+      rv[c.field_key] || rv[`cf:${c.field_key}`] || bl[normLabel(c.label)] || ''
+    ).trim()
+    if (candidate && (overwrite || !String(dynForm.custom_fields[c.field_key] || '').trim())) {
+      dynForm.custom_fields[c.field_key] = candidate
+      filled.push(c.label)
+    }
+  }
+  lastFilledLabels.value = filled
+}
+
+async function lookupMasterAsset(forceNotify = false) {
+  const tag = String(dynForm.asset_tag || '').trim()
+  const sn = findSnInputVal()
+  if (!tag && !sn) {
+    resolvedAnchor.value = null
+    lastFilledLabels.value = []
+    if (forceNotify) msg.info('请先输入固资号或 SN 码')
+    return
+  }
+  lookingUp.value = true
+  try {
+    const res = await api(`/api/assets/lookup?asset_tag=${encodeURIComponent(tag)}&serial_number=${encodeURIComponent(sn)}`)
+    if (res?.found && res.asset) {
+      resolvedAnchor.value = res.asset
+      applyMasterToDyn(res.asset, forceNotify)
+      if (forceNotify) {
+        msg.success(`已匹配主资产 ${res.asset.asset_tag}，自动带出 ${lastFilledLabels.value.length} 项字段`)
+      }
+    } else {
+      resolvedAnchor.value = null
+      lastFilledLabels.value = []
+      if (forceNotify) msg.warning('未在资产台账中匹配到该固资号或 SN 码')
+    }
+  } catch (e: any) {
+    if (forceNotify) msg.error(e.message)
+  } finally {
+    lookingUp.value = false
+  }
+}
+
+async function onPickAnchor(val: string | null) {
+  dynForm.asset_tag = val == null ? '' : String(val).trim()
+  await lookupMasterAsset(false)
+}
+
 function openAnchor(asset: Record<string, any>) {
   activeAnchor.value = asset
   showAnchor.value = true
@@ -171,25 +287,42 @@ function openAnchor(asset: Record<string, any>) {
 const columns = computed<GridColumn[]>(() => {
   const cols: GridColumn[] = [{ field: 'asset_tag', title: '编号 / 固资号', width: 155, fixed: 'left' }]
   for (const c of layoutCols.value) {
-    if (c.key !== 'asset_tag' && c.visible !== false) {
+    if (c.key === 'asset_tag' || c.visible === false) continue
+    const isRef = c.is_ref || String(c.key || '').startsWith('ref:')
+    if (isRef) {
+      const rk = c.ref_key || String(c.key || '').replace(/^ref:/, '')
       cols.push({
-        field: c.field_key || String(c.key || '').replace(/^cf:/, ''),
-        title: c.label,
-        width: 145,
-        options: c.field_type === 'select' && Array.isArray(c.options) && c.options.length ? c.options : undefined,
+        field: `ref__${rk}`,
+        title: c.label || rk,
+        width: 135,
+        editable: false,
+        isRef: true,
       })
+      continue
     }
+    cols.push({
+      field: c.field_key || String(c.key || '').replace(/^cf:/, ''),
+      title: c.label,
+      width: 145,
+      options: c.field_type === 'select' && Array.isArray(c.options) && c.options.length ? c.options : undefined,
+    })
   }
   return cols
 })
 
 const flatRows = computed(() =>
-  rawItems.value.map((r) => ({
-    id: r.id,
-    asset_tag: r.asset_tag,
-    linked_asset: r.linked_asset || null,
-    ...(r.custom_fields || {}),
-  }))
+  rawItems.value.map((r) => {
+    const out: Record<string, any> = {
+      id: r.id,
+      asset_tag: r.asset_tag,
+      linked_asset: r.linked_asset || null,
+      ...(r.custom_fields || {}),
+    }
+    for (const rc of refLayoutCols.value) {
+      out[`ref__${rc.ref_key}`] = resolveRef(r.linked_asset, rc.ref_key)
+    }
+    return out
+  })
 )
 
 async function load() {
@@ -208,9 +341,10 @@ async function load() {
 }
 
 async function onCellSave({ row, field }: { row: any; field: string }) {
+  if (field.startsWith('ref__')) return
   const cf: Record<string, any> = {}
   for (const [k, v] of Object.entries(row)) {
-    if (k === 'id' || k === 'asset_tag' || k === 'linked_asset' || k.startsWith('_')) continue
+    if (k === 'id' || k === 'asset_tag' || k === 'linked_asset' || k.startsWith('_') || k.startsWith('ref__')) continue
     cf[k] = v == null ? '' : String(v)
   }
   try {
@@ -221,6 +355,8 @@ async function onCellSave({ row, field }: { row: any; field: string }) {
 }
 
 function openCreate() {
+  resolvedAnchor.value = null
+  lastFilledLabels.value = []
   dynForm.asset_tag = ''
   dynForm.custom_fields = {}
   searchAnchorAssets('')
@@ -270,14 +406,19 @@ onMounted(load)
   color: var(--text);
   border-left: 1px solid var(--border-strong);
   overflow-x: hidden;
+  box-sizing: border-box;
 }
-.ef-drawer-prism { height: 3px; background: var(--ef-prism); }
+.ef-drawer-shell * { box-sizing: border-box; }
+.ef-drawer-prism { height: 3px; background: var(--ef-prism); flex-shrink: 0; }
 .ef-drawer-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 14px 20px;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  min-width: 0;
 }
 .ef-drawer-eyebrow {
   display: flex;
@@ -295,17 +436,22 @@ onMounted(load)
   color: var(--text-2);
   width: 28px;
   height: 28px;
+  flex-shrink: 0;
   cursor: pointer;
 }
 .ef-drawer-body {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
-.ef-cell { display: flex; flex-direction: column; gap: 5px; }
+.ef-cell { display: flex; flex-direction: column; gap: 5px; min-width: 0; width: 100%; }
+.ef-cell :deep(.n-input),
+.ef-cell :deep(.n-select) { width: 100%; min-width: 0; }
 .ef-lbl { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .req-star { color: var(--danger); }
 .anchor-hit {
@@ -319,6 +465,75 @@ onMounted(load)
   font-size: 11.5px;
   color: var(--muted);
 }
+.lookup-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lookup-row > :first-child { flex: 1; min-width: 0; max-width: 100%; overflow: hidden; }
+.lookup-row :deep(.n-select),
+.lookup-row :deep(.n-base-selection) { min-width: 0; max-width: 100%; }
+.lookup-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lookup-btn:hover { background: var(--ef-yellow); color: #141414; }
+.anchor-hit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.anchor-sync-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 11px;
+  padding: 2px 7px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.anchor-filled-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.sn-hint {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--muted);
+}
+.ref-preview-box {
+  border: 1px dashed color-mix(in srgb, var(--info) 45%, var(--border));
+  background: var(--bg-subtle);
+  padding: 10px 12px;
+}
+.ref-preview-title {
+  font-size: 10.5px;
+  color: var(--info);
+  letter-spacing: 0.06em;
+  margin-bottom: 8px;
+}
+.ref-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+.ref-preview-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.ref-preview-k { color: var(--muted); }
+.ref-preview-v { color: var(--ink); font-weight: 600; }
 .ef-drawer-foot {
   display: flex;
   justify-content: flex-end;
