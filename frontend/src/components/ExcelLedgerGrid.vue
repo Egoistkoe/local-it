@@ -88,9 +88,19 @@
             :align="col.field === 'purchase_cost' ? 'right' : 'left'"
             :formatter="col.field === 'purchase_cost' ? formatCurrency : undefined"
             :sortable="true"
-            :edit-render="canWrite && col.editable !== false ? (col.options && col.options.length ? { autofocus: 'input' } : { name: 'input' }) : undefined"
+            :edit-render="canWrite && col.editable !== false && !col.isRef ? (col.options && col.options.length ? { autofocus: 'input' } : { name: 'input' }) : undefined"
           >
-            <template v-if="canWrite && col.editable !== false && col.options && col.options.length" #edit="{ row }">
+            <template v-if="col.isRef" #header>
+              <span class="ref-col-head" title="实时引用自资产主表，随主资产同步更新">
+                <span class="ref-dot" aria-hidden="true" />
+                <span>{{ col.title }}</span>
+              </span>
+            </template>
+            <template v-if="col.isRef" #default="{ row }">
+              <span v-if="row[col.field]" class="ref-cell-val">{{ row[col.field] }}</span>
+              <span v-else class="ref-cell-empty">—</span>
+            </template>
+            <template v-if="canWrite && col.editable !== false && !col.isRef && col.options && col.options.length" #edit="{ row }">
               <input
                 v-model="row[col.field]"
                 :list="`dl-${col.field}`"
@@ -100,7 +110,7 @@
               />
             </template>
           </vxe-column>
-          <vxe-column v-if="$slots.actions && rows.length > 0" title="操作" width="248" fixed="right" align="center">
+          <vxe-column v-if="$slots.actions && rows.length > 0" title="操作" :width="actionWidth" fixed="right" align="center">
             <template #default="{ row }">
               <slot name="actions" :row="row" />
             </template>
@@ -132,6 +142,7 @@ export interface GridColumn {
   options?: string[]
   fixed?: 'left' | 'right'
   editable?: boolean
+  isRef?: boolean
 }
 
 export interface SavedViewItem {
@@ -150,6 +161,7 @@ const props = withDefaults(
     emptyText?: string
     isAdmin?: boolean
     savedViews?: SavedViewItem[]
+    actionWidth?: number
   }>(),
   {
     loading: false,
@@ -158,6 +170,7 @@ const props = withDefaults(
     emptyText: '',
     isAdmin: false,
     savedViews: () => [],
+    actionWidth: 248,
   }
 )
 
@@ -259,7 +272,7 @@ function onClipboardPaste(e: ClipboardEvent) {
     if (!targetRow) return
     cells.forEach((val, dc) => {
       const col = props.columns[startC + dc]
-      if (!col || col.editable === false) return
+      if (!col || col.editable === false || col.isRef) return
       const trimmed = val.trim()
       if (String(targetRow[col.field] ?? '') !== trimmed) {
         targetRow[col.field] = trimmed
@@ -409,6 +422,31 @@ onBeforeUnmount(() => {
 }
 .empty-title {
   font-size: 13px;
+  color: var(--muted);
+}
+.ref-col-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--info);
+}
+.ref-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--info);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.ref-cell-val {
+  display: inline-block;
+  padding: 0 5px;
+  border-left: 2px solid var(--info);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ref-cell-empty {
   color: var(--muted);
 }
 </style>

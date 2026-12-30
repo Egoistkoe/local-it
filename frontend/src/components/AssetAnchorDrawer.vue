@@ -21,40 +21,21 @@
           </span>
         </div>
 
-        <dl class="anchor-kv">
-          <div class="kv-row">
-            <dt>资产名称</dt>
-            <dd>{{ asset.name || '—' }}</dd>
+        <div v-for="(grp, gIdx) in groupedFields" :key="grp.name" class="anchor-grp">
+          <div class="anchor-grp-head">
+            <span class="anchor-grp-num mono tnum">{{ String(gIdx + 1).padStart(2, '0') }}</span>
+            <span class="anchor-grp-title">{{ grp.name }}</span>
           </div>
-          <div class="kv-row">
-            <dt>序列号 (SN)</dt>
-            <dd class="mono">{{ asset.serial_number || '—' }}</dd>
-          </div>
-          <div class="kv-row">
-            <dt>品牌 / 型号</dt>
-            <dd>{{ [asset.brand, asset.model].filter(Boolean).join(' ') || '—' }}</dd>
-          </div>
-          <div class="kv-row">
-            <dt>设备分类</dt>
-            <dd>{{ asset.category || '—' }}</dd>
-          </div>
-          <div class="kv-row">
-            <dt>当前状态</dt>
-            <dd><b>{{ asset.status || '—' }}</b></dd>
-          </div>
-          <div class="kv-row">
-            <dt>领用 / 借用人</dt>
-            <dd>{{ asset.employee_name || '—' }}</dd>
-          </div>
-          <div class="kv-row">
-            <dt>所属部门</dt>
-            <dd>{{ asset.department || '—' }}</dd>
-          </div>
-          <div class="kv-row">
-            <dt>存放位置</dt>
-            <dd>{{ asset.location || '—' }}</dd>
-          </div>
-        </dl>
+          <dl class="anchor-kv">
+            <div v-for="item in grp.items" :key="item.key" class="kv-row">
+              <dt>{{ item.label }}</dt>
+              <dd :class="{ mono: isMonoField(item.key) }">
+                <b v-if="item.key === 'status'">{{ item.value || '—' }}</b>
+                <template v-else>{{ item.value || '—' }}</template>
+              </dd>
+            </div>
+          </dl>
+        </div>
       </div>
 
       <footer class="ef-drawer-foot">
@@ -66,6 +47,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { NDrawer } from 'naive-ui'
 
@@ -76,6 +58,41 @@ const props = defineProps<{
 
 const emit = defineEmits<{ (e: 'update:show', v: boolean): void }>()
 const router = useRouter()
+
+function isMonoField(key: string): boolean {
+  return ['asset_tag', 'serial_number', 'purchase_date', 'purchase_cost', 'warranty_months'].includes(key)
+}
+
+const groupedFields = computed(() => {
+  const a = props.asset
+  if (!a) return []
+  const rawList: Array<{ key: string; label: string; group: string; value: string }> =
+    Array.isArray(a.display_fields) && a.display_fields.length
+      ? a.display_fields
+      : [
+          { key: 'name', label: '资产名称', group: '基础信息', value: a.name || '' },
+          { key: 'serial_number', label: '序列号 (SN)', group: '基础信息', value: a.serial_number || '' },
+          { key: 'brand', label: '品牌', group: '基础信息', value: a.brand || '' },
+          { key: 'model', label: '型号', group: '基础信息', value: a.model || '' },
+          { key: 'category', label: '设备分类', group: '基础信息', value: a.category || '' },
+          { key: 'status', label: '当前状态', group: '归属与位置', value: a.status || '' },
+          { key: 'employee_name', label: '领用 / 借用人', group: '归属与位置', value: a.employee_name || '' },
+          { key: 'department', label: '所属部门', group: '归属与位置', value: a.department || '' },
+          { key: 'location', label: '存放位置', group: '归属与位置', value: a.location || '' },
+        ]
+  const groups: Array<{ name: string; items: typeof rawList }> = []
+  const map = new Map<string, typeof rawList>()
+  for (const item of rawList) {
+    if (item.key === 'asset_tag') continue
+    const g = item.group || '基础信息'
+    if (!map.has(g)) {
+      map.set(g, [])
+      groups.push({ name: g, items: map.get(g)! })
+    }
+    map.get(g)!.push(item)
+  }
+  return groups
+})
 
 function goToMasterAsset() {
   if (!props.asset?.asset_tag) return
@@ -159,6 +176,28 @@ function goToMasterAsset() {
   padding: 2px 7px;
   background: var(--panel);
   border: 1px solid var(--border-strong);
+  color: var(--ink);
+}
+.anchor-grp {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.anchor-grp-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.anchor-grp-num {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  background: var(--ef-block-bg);
+  color: var(--ef-block-ink);
+}
+.anchor-grp-title {
+  font-size: 12px;
+  font-weight: 700;
   color: var(--ink);
 }
 .anchor-kv {

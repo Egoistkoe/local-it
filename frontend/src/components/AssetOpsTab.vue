@@ -221,7 +221,7 @@ const assetOptions = computed(() =>
       return a.status !== '已报废' && a.status !== '维修中'
     })
     .map((a) => {
-      const parts = [a.asset_tag, a.name || a.model || '', `[${a.status || '在库'}]`, a.employee_name || ''].filter(Boolean)
+      const parts = [a.asset_tag, a.serial_number ? `SN:${a.serial_number}` : '', a.name || a.model || '', `[${a.status || '在库'}]`, a.employee_name || ''].filter(Boolean)
       return { label: parts.join(' · '), value: a.asset_tag }
     })
 )
