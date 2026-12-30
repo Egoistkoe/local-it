@@ -67,7 +67,7 @@
             <div class="ef-cell">
               <label class="ef-lbl">选择已登记设备 <span class="req-star">*</span></label>
               <n-select
-                v-model:value="mtForm.asset_tag"
+                :value="mtForm.asset_tag || null"
                 size="small"
                 filterable
                 remote
@@ -77,6 +77,7 @@
                 placeholder="搜索固资号 / SN / 名称 / 领用人选择已有设备..."
                 @search="searchAssets"
                 @focus="() => { if (!assetPool.length) searchAssets('') }"
+                @update:value="(v) => { mtForm.asset_tag = v == null ? '' : String(v) }"
               />
               <div v-if="selectedAsset" class="picked-asset-card mono">
                 <span><b>{{ selectedAsset.name || selectedAsset.model || selectedAsset.asset_tag }}</b></span>
@@ -120,7 +121,7 @@
             <div class="ef-cell">
               <label class="ef-lbl">选择在库设备 <span class="req-star">*</span></label>
               <n-select
-                v-model:value="loanForm.asset_tag"
+                :value="loanForm.asset_tag || null"
                 size="small"
                 filterable
                 remote
@@ -130,6 +131,7 @@
                 placeholder="仅显示「在库」可借设备，可搜固资号 / SN / 名称..."
                 @search="searchAssets"
                 @focus="() => { if (!assetPool.length) searchAssets('') }"
+                @update:value="(v) => { loanForm.asset_tag = v == null ? '' : String(v) }"
               />
               <div v-if="selectedAsset" class="picked-asset-card mono">
                 <span><b>{{ selectedAsset.name || selectedAsset.model || selectedAsset.asset_tag }}</b></span>
@@ -142,7 +144,7 @@
               <div class="ef-cell">
                 <label class="ef-lbl">借用人 <span class="req-star">*</span></label>
                 <n-select
-                  v-model:value="loanForm.borrower"
+                  :value="loanForm.borrower || null"
                   size="small"
                   filterable
                   tag
@@ -264,19 +266,19 @@ function isOverdue(row: any): boolean {
 const mtCols = [
   { title: '资产编号', key: 'asset_tag', width: 135 },
   { title: '故障描述', key: 'issue_desc', ellipsis: { tooltip: true } },
-  { title: '服务商', key: 'vendor', width: 110 },
-  { title: '费用', key: 'cost', width: 85, render: (r: any) => `¥${Number(r.cost || 0).toFixed(0)}` },
+  { title: '服务商', key: 'vendor', width: 148, ellipsis: { tooltip: true } },
+  { title: '费用', key: 'cost', width: 92, align: 'right' as const, render: (r: any) => `¥${Number(r.cost || 0).toLocaleString('zh-CN')}` },
   {
     title: '状态',
     key: 'status',
     width: 90,
     render: (r: any) => h(NTag, { size: 'small', type: r.status === '已完成' ? 'success' : (r.status === '无法修复' ? 'error' : 'warning') }, () => r.status),
   },
-  { title: '登记人', key: 'reported_by', width: 90 },
+  { title: '登记人', key: 'reported_by', width: 92 },
   {
     title: '操作',
     key: '_act',
-    width: 190,
+    width: 210,
     render: (r: any) => {
       const btns: any[] = []
       if (store.canWrite && (r.status === '维修中' || r.status === '待处理')) {
@@ -286,7 +288,7 @@ const mtCols = [
         )
       }
       if (store.isAdmin) {
-        btns.push(h(NButton, { size: 'tiny', type: 'error', quaternary: true, onClick: () => removeRow(r) }, () => '删'))
+        btns.push(h(NButton, { size: 'tiny', type: 'error', secondary: true, onClick: () => removeRow(r) }, () => '删除'))
       }
       return h(NSpace, { size: 4 }, () => btns)
     },
@@ -296,14 +298,16 @@ const mtCols = [
 const loanCols = [
   { title: '资产编号', key: 'asset_tag', width: 135 },
   { title: '借用人', key: 'borrower', width: 100 },
-  { title: '部门', key: 'department', width: 115 },
+  { title: '部门', key: 'department', width: 120 },
   {
     title: '预计归还',
     key: 'expected_return_date',
-    width: 120,
+    width: 162,
     render: (r: any) => {
       const d = String(r.expected_return_date || '').slice(0, 10) || '—'
-      return isOverdue(r) ? h('span', { style: 'color: var(--danger); font-weight: 700' }, `${d} (逾期)`) : d
+      return isOverdue(r)
+        ? h('span', { style: 'color: var(--danger); font-weight: 700; white-space: nowrap;' }, `${d} (逾期)`)
+        : h('span', { style: 'white-space: nowrap;' }, d)
     },
   },
   {
@@ -312,18 +316,18 @@ const loanCols = [
     width: 90,
     render: (r: any) => h(NTag, { size: 'small', type: r.status === '已归还' ? 'success' : (isOverdue(r) ? 'error' : 'info') }, () => r.status),
   },
-  { title: '备注', key: 'note', ellipsis: { tooltip: true } },
+  { title: '备注', key: 'note', ellipsis: { tooltip: true }, render: (r: any) => r.note || '—' },
   {
     title: '操作',
     key: '_act',
-    width: 140,
+    width: 158,
     render: (r: any) => {
       const btns: any[] = []
       if (store.canWrite && r.status === '借用中') {
         btns.push(h(NButton, { size: 'tiny', type: 'primary', secondary: true, onClick: () => returnLoan(r) }, () => '确认归还'))
       }
       if (store.isAdmin) {
-        btns.push(h(NButton, { size: 'tiny', type: 'error', quaternary: true, onClick: () => removeRow(r) }, () => '删'))
+        btns.push(h(NButton, { size: 'tiny', type: 'error', secondary: true, onClick: () => removeRow(r) }, () => '删除'))
       }
       return h(NSpace, { size: 4 }, () => btns)
     },
@@ -528,12 +532,15 @@ onMounted(load)
   padding: 10px 12px;
 }
 .ef-drawer-shell {
+  width: 100%;
+  max-width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--panel);
   color: var(--text);
   border-left: 1px solid var(--border-strong);
+  overflow-x: hidden;
 }
 .ef-drawer-prism {
   height: 3px;

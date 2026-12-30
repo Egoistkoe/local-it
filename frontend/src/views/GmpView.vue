@@ -48,7 +48,7 @@
           <div class="ef-cell">
             <label class="ef-lbl">计算机资产号（支持搜总资产固资号 / SN，也可手输）<span class="req-star">*</span></label>
             <n-select
-              v-model:value="gmpForm.asset_tag"
+              :value="gmpForm.asset_tag || null"
               size="small"
               filterable
               remote
@@ -355,12 +355,15 @@ onMounted(load)
   color: var(--muted);
 }
 .ef-drawer-shell {
+  width: 100%;
+  max-width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--panel);
   color: var(--text);
   border-left: 1px solid var(--border-strong);
+  overflow-x: hidden;
 }
 .ef-drawer-prism { height: 3px; background: var(--ef-prism); }
 .ef-drawer-head {

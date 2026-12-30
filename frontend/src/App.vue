@@ -118,7 +118,7 @@
                   type="button"
                   class="util-row"
                   :title="railExpanded ? undefined : '切换主题'"
-                  @click="store.toggleTheme()"
+                  @click="onToggleTheme($event)"
                 >
                   <span class="util-icon" aria-hidden="true">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -132,7 +132,7 @@
                 </button>
               </div>
 
-              <!-- High-Contrast Diagonal-Stripe Action Block (Mirrors "前往游戏" Block) -->
+              <!-- High-Contrast Diagonal-Stripe Action Block (Clear Logout Door Icon) -->
               <button
                 type="button"
                 class="rail-cta ef-stripes"
@@ -140,8 +140,10 @@
                 @click="doLogout"
               >
                 <span class="cta-glyph" aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 16 14" fill="currentColor">
-                    <polygon points="8,14 0,0 16,0" />
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="square" stroke-linejoin="miter">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
                   </svg>
                 </span>
                 <span v-if="railExpanded" class="cta-sep" aria-hidden="true" />
@@ -202,7 +204,7 @@
                   type="button"
                   class="ef-theme-btn mono"
                   :aria-label="store.theme === 'dark' ? '切换到工程白昼' : '切换到终端炭黑'"
-                  @click="store.toggleTheme()"
+                  @click="onToggleTheme($event)"
                 >
                   {{ store.theme === 'dark' ? 'LIGHT // 工程白' : 'DARK // 终端黑' }}
                 </button>
@@ -222,8 +224,24 @@
           <AiOrbAssistant />
         </div>
 
-        <!-- Ctrl+K Command Palette -->
-        <n-modal v-model:show="showCmd" preset="card" :bordered="true" style="max-width: 480px;" :closable="false">
+        <!-- Ctrl+K Command Palette (Endfield Opaque Tactical Surface) -->
+        <n-modal
+          v-model:show="showCmd"
+          preset="card"
+          class="ef-cmd-modal"
+          :bordered="true"
+          :style="{
+            maxWidth: '500px',
+            width: '92vw',
+            backgroundColor: store.theme === 'dark' ? '#141518' : '#ffffff',
+            borderColor: store.theme === 'dark' ? 'rgba(255,255,255,0.28)' : 'rgba(20,20,20,0.3)',
+          }"
+          :closable="false"
+        >
+          <div class="cmd-hd">
+            <span class="cmd-hd-tag mono"><span class="cmd-sq" />COMMAND // QUICK JUMP</span>
+            <span class="kbd-hint">ESC</span>
+          </div>
           <n-input
             ref="cmdInputRef"
             v-model:value="cmdQuery"
@@ -295,13 +313,14 @@ const themeOverrides = computed(() => {
       primaryColorHover: dark ? '#fff34d' : '#2c2f36',
       primaryColorPressed: dark ? '#e5e000' : '#000000',
       borderRadius: '2px',
-      bodyColor: 'transparent',
+      bodyColor: dark ? '#141518' : '#ffffff',
       cardColor: dark ? '#141518' : '#ffffff',
       modalColor: dark ? '#141518' : '#ffffff',
       popoverColor: dark ? '#191b20' : '#ffffff',
       tableColor: dark ? '#141518' : '#ffffff',
-      tableHeaderColor: dark ? '#181a20' : '#f4f5f6',
-      borderColor: dark ? 'rgba(255,255,255,0.11)' : 'rgba(20,20,20,0.12)',
+      tableHeaderColor: dark ? '#181a20' : '#f3f4f6',
+      borderColor: dark ? 'rgba(255,255,255,0.14)' : 'rgba(20,20,20,0.18)',
+      placeholderColor: dark ? '#7e8694' : '#737b8a',
       fontFamily: '"Inter","Geist","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",sans-serif',
       fontSize: '13.5px',
     },
@@ -310,9 +329,18 @@ const themeOverrides = computed(() => {
       textColorHoverPrimary: dark ? '#141414' : '#fffa00',
       textColorPressedPrimary: dark ? '#141414' : '#fffa00',
       textColorFocusPrimary: dark ? '#141414' : '#fffa00',
+      textColorDisabledPrimary: dark ? '#141414' : '#ffffff',
+      colorDisabledPrimary: dark ? '#8c8a28' : '#525866',
       fontWeightStrong: '700',
     },
-    Card: { borderRadius: '2px' },
+    Checkbox: {
+      border: dark ? '1px solid rgba(255,255,255,0.34)' : '1px solid rgba(20,20,20,0.36)',
+    },
+    Card: {
+      borderRadius: '2px',
+      color: dark ? '#141518' : '#ffffff',
+      colorModal: dark ? '#141518' : '#ffffff',
+    },
   }
 })
 
@@ -392,7 +420,7 @@ const currentSection = computed(() => {
   const p = route.path
   if (p.startsWith('/dashboard')) return '01 OVERVIEW'
   if (p.startsWith('/assets') || p.startsWith('/ops')) return '02 ASSETS'
-  if (p.startsWith('/gmp') || p.startsWith('/ledger') || p.startsWith('/modules')) return '03 LEDGERS'
+  if (p.startsWith('/gmp') || p.startsWith('/ledger')) return '03 LEDGERS'
   return '04 SYSTEM'
 })
 
@@ -440,6 +468,10 @@ const filteredCmds = computed(() => {
 
 function summonAi() { window.dispatchEvent(new CustomEvent('local-it:summon-ai')) }
 function replaySplash() { window.dispatchEvent(new CustomEvent('local-it:replay-splash')) }
+function onToggleTheme(e: MouseEvent) {
+  store.toggleTheme()
+  ;(e.currentTarget as HTMLElement | null)?.blur?.()
+}
 
 function openCmd() {
   cmdQuery.value = ''
@@ -505,7 +537,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
 }
 .ef-rail.expanded {
   width: 248px;
-  box-shadow: 12px 0 36px rgba(0, 0, 0, 0.28);
+  border-right-color: var(--border-strong);
+  box-shadow: 18px 0 42px rgba(0, 0, 0, 0.34), 2px 0 0 rgba(255, 250, 0, 0.35);
+}
+.ef-app-frame.rail-pinned .ef-rail.expanded {
+  box-shadow: none;
+  border-right-color: var(--border);
 }
 
 .rail-brand {
@@ -811,9 +848,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
 }
 .ai-cue-pill:hover { border-color: var(--ef-yellow-border); color: var(--ink); }
 .ai-cue-dot {
-  width: 7px; height: 7px;
-  background: conic-gradient(from var(--siri-angle), #ff1aac, #00ffa2, #fffa00, #ff1aac);
-  animation: siriSpin 3.2s linear infinite;
+  width: 7px;
+  height: 7px;
+  background: var(--ef-yellow);
+  box-shadow: 0 0 0 1px rgba(20, 20, 20, 0.35);
+  transform: rotate(45deg);
 }
 
 .ef-theme-btn {
@@ -830,13 +869,40 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   padding: 18px 24px 26px;
 }
 
-.cmd-list { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow-y: auto; }
+.cmd-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.cmd-hd-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--text-2);
+}
+.cmd-sq {
+  width: 6px;
+  height: 6px;
+  background: var(--ef-yellow);
+  border: 1px solid rgba(20, 20, 20, 0.35);
+}
+.cmd-list { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; max-height: 290px; overflow-y: auto; }
 .cmd-item {
   width: 100%; display: flex; align-items: center; justify-content: space-between;
-  padding: 8px 10px; border: none; background: transparent; color: var(--text);
+  padding: 9px 12px; border: 1px solid transparent; background: transparent; color: var(--text);
   font-size: 13px; text-align: left; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
-.cmd-item:hover { background: var(--bg-hover); color: var(--ink); }
+.cmd-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent-border);
+  border-left: 3px solid var(--ef-yellow);
+  color: var(--ink);
+}
 .cmd-group { font-size: 10.5px; color: var(--muted); }
 .cmd-empty { padding: 18px 0; text-align: center; font-size: 12.5px; color: var(--muted); }
 </style>

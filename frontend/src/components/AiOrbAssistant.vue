@@ -46,17 +46,18 @@
   <!-- Draggable Floating AI Chat Window -->
   <section
     v-if="drawerOpen"
-    class="ai-drawer surface-card"
+    class="ai-drawer surface-card ef-chamfer"
     :class="{ 'aura-active': thinking || auraActive }"
     :style="{ left: `${drawerPos.x}px`, top: `${drawerPos.y}px` }"
     aria-label="AI 现场助手"
   >
-    <header class="ai-drawer-hd" @pointerdown="onDrawerDragStart">
+    <div class="ai-top-bar" aria-hidden="true" />
+    <header class="ai-drawer-hd ef-stripes" @pointerdown="onDrawerDragStart">
       <div class="ai-hd-left">
-        <span class="orb-mini" aria-hidden="true" />
+        <span class="orb-mini mono" aria-hidden="true">AI</span>
         <div>
-          <div class="ai-hd-title">AI 现场助手</div>
-          <div class="ai-hd-sub">{{ thinking ? '思考与调用工具中...' : '可查询资产、写入台账、导出报表' }}</div>
+          <div class="ai-hd-title">AI 现场终端助手</div>
+          <div class="ai-hd-sub mono">{{ thinking ? 'EXECUTING TOOLS...' : 'QUERY // WRITE // REPORT' }}</div>
         </div>
       </div>
       <div class="ai-hd-actions" @pointerdown.stop>
@@ -68,11 +69,21 @@
 
     <div ref="msgListRef" class="ai-msg-list">
       <div v-if="!messages.length" class="ai-welcome">
+        <div class="ai-welcome-code mono">ENDFIELD // TACTICAL COPILOT</div>
         <div class="ai-welcome-title">有什么现场 IT 事务需要帮忙？</div>
         <div class="ai-prompts">
-          <button type="button" class="ai-chip" @click="sendQuick('统计当前资产总数、在库数和 GMP 风险项')">统计资产与 GMP 风险</button>
-          <button type="button" class="ai-chip" @click="sendQuick('帮我导出近 7 天资产变更周报')">导出近 7 天周报</button>
-          <button type="button" class="ai-chip" @click="sendQuick('列出当前所有维修中和待回收资产')">查维修与待回收</button>
+          <button type="button" class="ai-chip" @click="sendQuick('统计当前资产总数、在库数和 GMP 风险项')">
+            <span class="chip-idx mono">01</span>
+            <span>统计资产总数与 GMP 合规风险</span>
+          </button>
+          <button type="button" class="ai-chip" @click="sendQuick('帮我导出近 7 天资产变更周报')">
+            <span class="chip-idx mono">02</span>
+            <span>导出近 7 天资产变更周报</span>
+          </button>
+          <button type="button" class="ai-chip" @click="sendQuick('列出当前所有维修中和借用中资产')">
+            <span class="chip-idx mono">03</span>
+            <span>查询维修中与借用中资产</span>
+          </button>
         </div>
       </div>
 
@@ -101,7 +112,7 @@
       <n-input
         v-model:value="inputText"
         size="small"
-        placeholder="输入指令，例如：把 FA001 领用给张三..."
+        placeholder="输入指令：如查库存 / 领用给张三 / 导出周报"
         :disabled="thinking"
         @keyup.enter.exact.prevent="sendAi"
       />
@@ -150,10 +161,9 @@ let holding = false
 const beaconStyle = computed(() => {
   const onRight = pos.x > window.innerWidth / 2
   return {
-    top: `${Math.min(window.innerHeight - 60, Math.max(80, pos.y))}px`,
-    left: onRight ? 'auto' : '0px',
-    right: onRight ? '0px' : 'auto',
-    borderRadius: onRight ? '999px 0 0 999px' : '0 999px 999px 0',
+    top: `${Math.min(window.innerHeight - 86, Math.max(84, pos.y))}px`,
+    left: onRight ? 'auto' : '12px',
+    right: onRight ? '14px' : 'auto',
   }
 })
 
@@ -191,7 +201,7 @@ function clampOnResize() {
   if (drawerOpen.value) anchorDrawer()
 }
 
-/* Native WebGL 1.0 Liquid Glass Orb Shader (runs ONLY during press/burst) */
+/* Native WebGL 1.0 Endfield Tactical Optical Pulse Shader (runs ONLY during press/burst) */
 const ORB_VS = `
 attribute vec2 a_p;
 varying vec2 v_uv;
@@ -210,26 +220,24 @@ void main() {
   vec2 px = vec2(v_uv.x * u_res.x, (1.0 - v_uv.y) * u_res.y);
   vec2 d = px - u_center;
   float dist = length(d);
-  float baseR = mix(22.0, 62.0, u_prog) + u_burst * 95.0;
+  float baseR = mix(20.0, 58.0, u_prog) + u_burst * 110.0;
   float angle = atan(d.y, d.x);
-  float wave = sin(angle * 4.0 + u_time * 4.5) * 4.0 + cos(angle * 3.0 - u_time * 3.2) * 3.0;
-  float r = dist / max(1.0, baseR + wave * (1.0 - u_burst * 0.5));
+  float tick = step(0.55, sin(angle * 12.0 + u_time * 3.0));
+  float r = dist / max(1.0, baseR);
 
-  float ring = exp(-pow(abs(r - 0.88) * 7.5, 2.0));
-  float core = exp(-r * r * 2.2) * (1.0 - u_burst * 0.7);
-  float rimR = exp(-pow(abs(r - 0.91) * 9.0, 2.0));
-  float rimB = exp(-pow(abs(r - 0.85) * 9.0, 2.0));
+  float outerRing = exp(-pow(abs(r - 0.92) * 12.0, 2.0));
+  float innerRing = exp(-pow(abs(r - 0.62) * 14.0, 2.0)) * (0.45 + 0.55 * tick);
+  float core = exp(-r * r * 3.8) * (1.0 - u_burst * 0.78);
 
-  vec3 c1 = vec3(0.22, 0.74, 0.97);
-  vec3 c2 = vec3(0.51, 0.55, 0.97);
-  vec3 c3 = vec3(0.95, 0.44, 0.72);
-  float t = 0.5 + 0.5 * sin(angle + u_time * 2.4);
-  vec3 col = mix(mix(c1, c2, t), c3, 0.5 + 0.5 * cos(angle * 2.0 - u_time * 1.9));
-  col.r += rimR * 0.35;
-  col.b += rimB * 0.35;
+  vec3 efYellow = vec3(1.0, 0.98, 0.0);
+  vec3 efCyan = vec3(0.0, 0.90, 0.60);
+  vec3 efWhite = vec3(0.98, 0.99, 1.0);
+  float mixBand = 0.5 + 0.5 * sin(angle * 2.0 - u_time * 3.2);
+  vec3 col = mix(efYellow, efCyan, mixBand * 0.35);
+  col = mix(col, efWhite, core * 0.6);
 
-  float alpha = clamp((ring * 0.85 + core * 0.55) * (1.0 - u_burst * 0.88), 0.0, 0.92);
-  gl_FragColor = vec4(col * (1.1 + ring * 0.4), alpha);
+  float alpha = clamp((outerRing * 0.9 + innerRing * 0.6 + core * 0.55) * (1.0 - u_burst * 0.9), 0.0, 0.92);
+  gl_FragColor = vec4(col * (1.05 + outerRing * 0.35), alpha);
 }
 `
 
@@ -536,7 +544,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* Apple Intelligence Full-Viewport Perimeter Aura */
+/* Endfield Full-Viewport Tactical Signal Perimeter Scan */
 .ai-screen-aura {
   position: fixed;
   inset: 0;
@@ -546,7 +554,7 @@ onBeforeUnmount(() => {
   transition: opacity 220ms var(--ease-out);
 }
 .ai-screen-aura.active {
-  opacity: calc(0.25 + var(--aura-p, 1) * 0.75);
+  opacity: calc(0.28 + var(--aura-p, 1) * 0.72);
 }
 .ai-screen-aura::before,
 .ai-screen-aura::after {
@@ -555,25 +563,25 @@ onBeforeUnmount(() => {
   inset: 0;
   background: conic-gradient(
     from var(--siri-angle),
-    #38bdf8 0deg,
-    #818cf8 90deg,
-    #f472b6 180deg,
-    #fb923c 270deg,
-    #38bdf8 360deg
+    #fffa00 0deg,
+    rgba(255, 250, 0, 0.12) 70deg,
+    #00e599 150deg,
+    rgba(255, 255, 255, 0.16) 235deg,
+    #fffa00 360deg
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
           mask-composite: exclude;
-  animation: siriSpin 3.4s linear infinite;
+  animation: siriSpin 3.0s linear infinite;
 }
 .ai-screen-aura::before {
-  padding: 18px;
-  filter: blur(18px);
-  opacity: 0.75;
+  padding: 12px;
+  filter: blur(10px);
+  opacity: 0.55;
 }
 .ai-screen-aura::after {
-  padding: 3px;
-  opacity: 0.95;
+  padding: 2px;
+  opacity: 0.92;
 }
 
 .ai-summon-gl {
@@ -585,87 +593,98 @@ onBeforeUnmount(() => {
   z-index: var(--z-ai);
 }
 
-/* Edge Micro-Beacon */
+/* Endfield Tactical Edge Micro-Beacon (Offset away from scrollbar gutter) */
 .ai-edge-beacon {
   position: fixed;
   z-index: var(--z-ai);
-  width: 16px;
-  height: 44px;
-  border: 1px solid var(--accent-border);
-  background: var(--panel);
-  backdrop-filter: blur(12px);
+  width: 24px;
+  height: 46px;
+  border: 1px solid var(--border-strong);
+  background: #141518;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   padding: 0;
-  transition: width 160ms var(--ease-out), border-color 160ms var(--ease-out);
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  transition: transform 150ms var(--ease-out), border-color 150ms var(--ease-out);
 }
 .ai-edge-beacon:hover {
-  width: 24px;
-  border-color: var(--accent);
+  transform: translateX(-3px);
+  border-color: var(--ef-yellow);
 }
 .beacon-core {
-  width: 6px;
-  height: 18px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, #38bdf8, #818cf8, #f472b6);
+  width: 4px;
+  height: 20px;
+  background: linear-gradient(180deg, #fffa00 0 65%, #00e599 65% 100%);
 }
 
-/* Draggable Floating Orb */
+/* Draggable Endfield Chamfered Tactical Orb */
 .ai-fab {
   position: fixed;
   z-index: var(--z-ai);
-  width: 48px;
-  height: 48px;
-  border-radius: 999px;
-  border: 1px solid var(--accent-border);
-  background: var(--panel);
-  backdrop-filter: blur(16px);
+  width: 46px;
+  height: 46px;
+  border: 1px solid var(--ef-yellow);
+  background: #141518;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: grab;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
   padding: 0;
   user-select: none;
   touch-action: none;
   transition: transform 150ms var(--ease-out), border-color 150ms var(--ease-out);
 }
-.ai-fab:active { cursor: grabbing; transform: scale(0.95); }
-.ai-fab:hover { border-color: var(--accent); transform: scale(1.04); }
+.ai-fab:active { cursor: grabbing; transform: scale(0.94); }
+.ai-fab:hover { transform: scale(1.05); }
 
 .orb-sphere {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: conic-gradient(from var(--siri-angle), #38bdf8, #818cf8, #f472b6, #38bdf8);
-  box-shadow: inset -4px -4px 8px rgba(0, 0, 0, 0.35), inset 3px 3px 6px rgba(255, 255, 255, 0.45);
-  animation: siriSpin 4s linear infinite;
+  width: 18px;
+  height: 18px;
+  background: var(--ef-yellow);
+  transform: rotate(45deg);
+  box-shadow: 0 0 12px rgba(255, 250, 0, 0.55);
+  position: relative;
+}
+.orb-sphere::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  background: #141518;
 }
 
-/* Floating Chat Drawer */
+/* Floating Endfield Chat Drawer */
 .ai-drawer {
   position: fixed;
   z-index: var(--z-ai);
-  width: 396px;
-  height: 500px;
+  width: 404px;
+  height: 510px;
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 80px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.42);
+  border-color: var(--border-strong);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
 }
 .ai-drawer.aura-active {
-  border-color: var(--accent-border);
+  border-color: var(--ef-yellow);
+}
+.ai-top-bar {
+  height: 3px;
+  background: var(--ef-prism);
+  flex-shrink: 0;
 }
 
 .ai-drawer-hd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 14px;
+  padding: 11px 14px;
   border-bottom: 1px solid var(--border);
   cursor: move;
   user-select: none;
@@ -676,20 +695,26 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .orb-mini {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: conic-gradient(from var(--siri-angle), #38bdf8, #818cf8, #f472b6, #38bdf8);
-  animation: siriSpin 3.5s linear infinite;
+  width: 24px;
+  height: 24px;
+  background: var(--ef-yellow);
+  color: #141414;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
+  clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
 }
 .ai-hd-title {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--ink);
 }
 .ai-hd-sub {
-  font-size: 11px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
   color: var(--muted);
 }
 .ai-hd-actions {
@@ -700,15 +725,15 @@ onBeforeUnmount(() => {
 .ai-hd-btn {
   height: 24px;
   padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
   color: var(--text-2);
   font-size: 11.5px;
   cursor: pointer;
 }
 .ai-hd-btn:hover {
   background: var(--bg-hover);
+  border-color: var(--border-strong);
   color: var(--ink);
 }
 
@@ -723,11 +748,17 @@ onBeforeUnmount(() => {
 
 .ai-welcome {
   margin: auto 0;
-  text-align: center;
+  text-align: left;
+}
+.ai-welcome-code {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  margin-bottom: 4px;
 }
 .ai-welcome-title {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 700;
   color: var(--ink);
   margin-bottom: 12px;
 }
@@ -737,19 +768,32 @@ onBeforeUnmount(() => {
   gap: 7px;
 }
 .ai-chip {
-  padding: 8px 12px;
-  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
   border: 1px solid var(--border);
+  border-left: 3px solid var(--ef-yellow);
   background: var(--bg-subtle);
   color: var(--text);
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms var(--ease-out);
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
 }
 .ai-chip:hover {
-  border-color: var(--accent-border);
+  border-color: var(--border-strong);
+  border-left-color: var(--ef-yellow);
+  background: var(--bg-hover);
   color: var(--ink);
+  transform: translateX(2px);
+}
+.chip-idx {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  background: var(--ef-block-bg);
+  color: var(--ef-block-ink);
 }
 
 .ai-msg {
@@ -761,7 +805,7 @@ onBeforeUnmount(() => {
 .ai-bubble {
   max-width: 86%;
   padding: 9px 12px;
-  border-radius: 10px;
+  border-radius: 2px;
   font-size: 12.5px;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -769,7 +813,8 @@ onBeforeUnmount(() => {
 }
 .ai-msg.user .ai-bubble {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 .ai-msg.assistant .ai-bubble {
   background: var(--bg-subtle);
@@ -788,7 +833,6 @@ onBeforeUnmount(() => {
 }
 .ai-confirm-card {
   padding: 8px 10px;
-  border-radius: 8px;
   border: 1px solid var(--accent-border);
   background: var(--panel);
 }
@@ -812,5 +856,6 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 10px 12px;
   border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
 }
 </style>

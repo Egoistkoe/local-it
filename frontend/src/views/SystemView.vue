@@ -64,7 +64,7 @@
         <n-select v-model:value="importTarget" size="small" :options="importTargetOptions" style="width: 220px" />
         <n-button size="small" secondary tag="a" :href="templateUrl">下载 Excel 模板</n-button>
         <input ref="importFileRef" type="file" accept=".xlsx,.xls,.csv" style="display: none" @change="doImportFile" />
-        <n-button v-if="store.canWrite" size="small" type="primary" :loading="importing" @click="importFileRef?.click()">
+        <n-button v-if="store.canWrite" size="small" secondary :loading="importing" @click="importFileRef?.click()">
           上传并导入 Excel
         </n-button>
       </div>
@@ -124,10 +124,10 @@
                 <n-input v-model:value="brandForm.site_name" placeholder="local-it" />
               </n-form-item>
               <n-form-item label="站点副标题">
-                <n-input v-model:value="brandForm.site_subtitle" />
+                <n-input v-model:value="brandForm.site_subtitle" placeholder="例如：企业级现场 IT 资产与业务台账工作台" />
               </n-form-item>
               <n-form-item label="页脚文字">
-                <n-input v-model:value="brandForm.footer_text" />
+                <n-input v-model:value="brandForm.footer_text" placeholder="例如：© 2026 企业现场 IT 运维工作台" />
               </n-form-item>
               <n-form-item label="企业 Logo">
                 <n-space align="center">
@@ -296,14 +296,34 @@ const logCols = [
   { title: '详情', key: 'note', ellipsis: { tooltip: true } },
 ]
 const repCols = [
-  { title: '文件名', key: 'filename' },
-  { title: '大小 (KB)', key: 'size_kb', width: 100 },
-  { title: '生成时间', key: 'mtime', width: 170 },
+  { title: '文件名', key: 'filename', ellipsis: { tooltip: true } },
+  {
+    title: '大小 (KB)',
+    key: 'size_kb',
+    width: 110,
+    align: 'right' as const,
+    render: (r: any) => h('span', { class: 'mono tnum' }, `${Number(r.size_kb || 0).toFixed(1)}`),
+  },
+  {
+    title: '生成时间',
+    key: 'created_at',
+    width: 182,
+    render: (r: any) => h('span', { class: 'mono tnum' }, String(r.created_at || r.mtime || '—')),
+  },
   {
     title: '操作',
     key: 'url',
-    width: 90,
-    render: (r: any) => h('a', { href: r.url, style: 'color: var(--accent); text-decoration: none; font-weight: 500;' }, '下载'),
+    width: 108,
+    align: 'center' as const,
+    render: (r: any) =>
+      h(
+        'a',
+        {
+          href: r.url,
+          class: 'rep-dl-btn',
+        },
+        '下载 ↓'
+      ),
   },
 ]
 const userCols = [
@@ -313,13 +333,13 @@ const userCols = [
   {
     title: '操作',
     key: 'ops',
-    width: 220,
+    width: 240,
     render: (r: any) =>
       h(NSpace, { size: 'small' }, () => [
         h(NButton, { size: 'tiny', secondary: true, onClick: () => resetUserPwd(r) }, () => '重置密码'),
         h(NButton, { size: 'tiny', secondary: true, onClick: () => toggleUserRole(r) }, () => '切换角色'),
         r.username !== 'admin'
-          ? h(NButton, { size: 'tiny', type: 'error', quaternary: true, onClick: () => deleteUser(r) }, () => '删除')
+          ? h(NButton, { size: 'tiny', type: 'error', secondary: true, onClick: () => deleteUser(r) }, () => '删除')
           : null,
       ]),
   },
@@ -600,5 +620,24 @@ onMounted(load)
 .form-wide {
   max-width: 680px;
   padding-top: 8px;
+}
+:deep(.rep-dl-btn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+:deep(.rep-dl-btn:hover) {
+  background: var(--ef-yellow);
+  border-color: var(--ef-yellow);
+  color: #141414;
 }
 </style>

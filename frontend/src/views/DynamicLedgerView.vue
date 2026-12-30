@@ -46,7 +46,7 @@
           <div class="ef-cell">
             <label class="ef-lbl">编号 / 固资号（支持搜总资产固资号 / SN，也可手输）<span class="req-star">*</span></label>
             <n-select
-              v-model:value="dynForm.asset_tag"
+              :value="dynForm.asset_tag || null"
               size="small"
               filterable
               remote
@@ -57,6 +57,7 @@
               placeholder="搜索总资产固资号 / SN / 名称，或直接输入编号..."
               @search="searchAnchorAssets"
               @focus="() => { if (!anchorPool.length) searchAnchorAssets('') }"
+              @update:value="(v) => { dynForm.asset_tag = v == null ? '' : String(v) }"
             />
             <div v-if="pickedAnchor" class="anchor-hit mono">
               已锚定主资产：<b>{{ pickedAnchor.name || pickedAnchor.model }}</b> · SN: {{ pickedAnchor.serial_number || '—' }} · [{{ pickedAnchor.status }}]
@@ -260,12 +261,15 @@ onMounted(load)
   color: var(--muted);
 }
 .ef-drawer-shell {
+  width: 100%;
+  max-width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--panel);
   color: var(--text);
   border-left: 1px solid var(--border-strong);
+  overflow-x: hidden;
 }
 .ef-drawer-prism { height: 3px; background: var(--ef-prism); }
 .ef-drawer-head {
