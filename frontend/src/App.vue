@@ -215,11 +215,39 @@
             </header>
 
             <main class="app-content">
-              <router-view v-slot="{ Component }">
-                <transition name="page-fade" mode="out-in">
-                  <component :is="Component" />
-                </transition>
-              </router-view>
+              <div class="ef-stage-shell">
+                <!-- Top Reserved Blank Canvas Margin (Long-press to summon AI / Extensible Deco Slot) -->
+                <div class="ef-margin-slot top" data-slot="stage-top">
+                  <span class="stage-cross mono" aria-hidden="true">+</span>
+                  <span class="stage-margin-note mono" aria-hidden="true">
+                    CANVAS // STAGE · HOLD SURROUNDING BLANK SPACE FOR AI
+                  </span>
+                  <span class="stage-cross mono" aria-hidden="true">+</span>
+                </div>
+
+                <!-- Centered Proportional Workspace Frame -->
+                <div class="ef-stage-frame">
+                  <span class="ef-corner tl" aria-hidden="true" />
+                  <span class="ef-corner tr" aria-hidden="true" />
+                  <span class="ef-corner bl" aria-hidden="true" />
+                  <span class="ef-corner br" aria-hidden="true" />
+                  <router-view v-slot="{ Component }">
+                    <transition name="page-fade" mode="out-in">
+                      <component :is="Component" />
+                    </transition>
+                  </router-view>
+                </div>
+
+                <!-- Bottom Reserved Blank Canvas Margin (Long-press to summon AI / Extensible Footer Slot) -->
+                <div class="ef-margin-slot bottom" data-slot="stage-bottom">
+                  <span class="stage-cross mono" aria-hidden="true">+</span>
+                  <span class="stage-margin-note mono" aria-hidden="true">
+                    <span class="stage-prism-mini" />
+                    <span>长按四周留白呼出 AI 助手 // ALT+A · EXTENSIBLE CANVAS</span>
+                  </span>
+                  <span class="stage-cross mono" aria-hidden="true">+</span>
+                </div>
+              </div>
             </main>
           </div>
 
@@ -978,11 +1006,114 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 18px 24px 26px;
+  overflow-x: hidden;
+  padding: 0;
 }
+
+/* Proportional Centered Workspace Stage with 4-Side Summon & Extension Margins */
+.ef-stage-shell {
+  min-height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-inline: clamp(16px, 5vw, 76px);
+  box-sizing: border-box;
+}
+
+.ef-margin-slot {
+  width: min(100%, 1340px);
+  flex: 1 0 clamp(28px, 4.4dvh, 52px);
+  min-height: clamp(28px, 4.4dvh, 52px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  user-select: none;
+  cursor: default;
+}
+.ef-margin-slot.bottom {
+  flex: 1 0 clamp(32px, 4.8dvh, 56px);
+  min-height: clamp(32px, 4.8dvh, 56px);
+}
+.stage-cross {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  opacity: 0.45;
+  pointer-events: none;
+}
+.stage-margin-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  opacity: 0.56;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stage-prism-mini {
+  width: 22px;
+  height: 2px;
+  background: var(--ef-prism);
+  flex-shrink: 0;
+}
+
+.ef-stage-frame {
+  position: relative;
+  width: min(100%, 1340px);
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.ef-corner {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+  opacity: 0.52;
+  z-index: 2;
+}
+.ef-corner.tl {
+  top: -7px;
+  left: -7px;
+  border-top: 1.5px solid var(--border-strong);
+  border-left: 1.5px solid var(--border-strong);
+}
+.ef-corner.tr {
+  top: -7px;
+  right: -7px;
+  border-top: 1.5px solid var(--border-strong);
+  border-right: 1.5px solid var(--border-strong);
+}
+.ef-corner.bl {
+  bottom: -7px;
+  left: -7px;
+  border-bottom: 1.5px solid var(--border-strong);
+  border-left: 1.5px solid var(--border-strong);
+}
+.ef-corner.br {
+  bottom: -7px;
+  right: -7px;
+  border-bottom: 1.5px solid var(--border-strong);
+  border-right: 1.5px solid var(--border-strong);
+}
+
 @media (max-width: 680px) {
   .app-topbar { padding: 0 12px; gap: 8px; }
-  .app-content { padding: 14px 12px 22px; }
+  .ef-stage-shell { padding-inline: 14px; }
+  .stage-margin-note { display: none; }
+  .ef-margin-slot {
+    flex: 1 0 26px;
+    min-height: 26px;
+  }
+  .ef-margin-slot.bottom {
+    flex: 1 0 32px;
+    min-height: 32px;
+  }
 }
 
 .cmd-hd {

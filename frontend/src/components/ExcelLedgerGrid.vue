@@ -191,7 +191,7 @@ function formatCurrency({ cellValue }: { cellValue: any }) {
 
 function updateFrameSize() {
   if (!frameRef.value) return
-  const h = Math.max(360, Math.floor(frameRef.value.clientHeight))
+  const h = Math.max(280, Math.floor(frameRef.value.clientHeight))
   if (h !== frameHeight.value) {
     frameHeight.value = h
   }
@@ -317,8 +317,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .excel-shell {
   width: 100%;
-  height: calc(100dvh - 96px);
-  min-height: 460px;
+  height: var(--excel-shell-h, clamp(420px, 70dvh, 760px));
+  min-height: 380px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -392,7 +392,7 @@ onBeforeUnmount(() => {
 .grid-frame {
   flex: 1;
   width: 100%;
-  min-height: 360px;
+  min-height: 280px;
   overflow: hidden;
 }
 .grid-spin {
