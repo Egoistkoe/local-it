@@ -220,12 +220,12 @@
                 <div class="ef-margin-slot top" data-slot="stage-top">
                   <span class="stage-cross mono" aria-hidden="true">+</span>
                   <span class="stage-margin-note mono" aria-hidden="true">
-                    CANVAS // STAGE · HOLD SURROUNDING BLANK SPACE FOR AI
+                    CANVAS // TOP SLOT · HOLD BLANK STRIP FOR AI
                   </span>
                   <span class="stage-cross mono" aria-hidden="true">+</span>
                 </div>
 
-                <!-- Centered Proportional Workspace Frame -->
+                <!-- Full-Width Framed Workspace Stage -->
                 <div class="ef-stage-frame">
                   <span class="ef-corner tl" aria-hidden="true" />
                   <span class="ef-corner tr" aria-hidden="true" />
@@ -243,7 +243,7 @@
                   <span class="stage-cross mono" aria-hidden="true">+</span>
                   <span class="stage-margin-note mono" aria-hidden="true">
                     <span class="stage-prism-mini" />
-                    <span>长按四周留白呼出 AI 助手 // ALT+A · EXTENSIBLE CANVAS</span>
+                    <span>长按上下留白呼出 AI 助手 // ALT+A · EXTENSIBLE SLOT</span>
                   </span>
                   <span class="stage-cross mono" aria-hidden="true">+</span>
                 </div>
@@ -1010,21 +1010,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   padding: 0;
 }
 
-/* Proportional Centered Workspace Stage with 4-Side Summon & Extension Margins */
+/* Full-Width Workspace Stage with Compact Top & Bottom Summon / Extension Strips */
 .ef-stage-shell {
   min-height: 100%;
   width: 100%;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding-inline: clamp(16px, 5vw, 76px);
+  padding-inline: 24px;
   box-sizing: border-box;
 }
 
 .ef-margin-slot {
-  width: min(100%, 1340px);
-  flex: 1 0 clamp(28px, 4.4dvh, 52px);
-  min-height: clamp(28px, 4.4dvh, 52px);
+  width: 100%;
+  flex: 0 0 28px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1033,8 +1032,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   cursor: default;
 }
 .ef-margin-slot.bottom {
-  flex: 1 0 clamp(32px, 4.8dvh, 56px);
-  min-height: clamp(32px, 4.8dvh, 56px);
+  flex: 0 0 32px;
+  height: 32px;
+  margin-top: auto;
 }
 .stage-cross {
   font-size: 11px;
@@ -1065,54 +1065,54 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
 
 .ef-stage-frame {
   position: relative;
-  width: min(100%, 1340px);
+  width: 100%;
   flex: 0 0 auto;
   min-width: 0;
 }
 .ef-corner {
   position: absolute;
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   pointer-events: none;
-  opacity: 0.52;
+  opacity: 0.46;
   z-index: 2;
 }
 .ef-corner.tl {
-  top: -7px;
-  left: -7px;
+  top: -6px;
+  left: -6px;
   border-top: 1.5px solid var(--border-strong);
   border-left: 1.5px solid var(--border-strong);
 }
 .ef-corner.tr {
-  top: -7px;
-  right: -7px;
+  top: -6px;
+  right: -6px;
   border-top: 1.5px solid var(--border-strong);
   border-right: 1.5px solid var(--border-strong);
 }
 .ef-corner.bl {
-  bottom: -7px;
-  left: -7px;
+  bottom: -6px;
+  left: -6px;
   border-bottom: 1.5px solid var(--border-strong);
   border-left: 1.5px solid var(--border-strong);
 }
 .ef-corner.br {
-  bottom: -7px;
-  right: -7px;
+  bottom: -6px;
+  right: -6px;
   border-bottom: 1.5px solid var(--border-strong);
   border-right: 1.5px solid var(--border-strong);
 }
 
 @media (max-width: 680px) {
   .app-topbar { padding: 0 12px; gap: 8px; }
-  .ef-stage-shell { padding-inline: 14px; }
+  .ef-stage-shell { padding-inline: 12px; }
   .stage-margin-note { display: none; }
   .ef-margin-slot {
-    flex: 1 0 26px;
-    min-height: 26px;
+    flex: 0 0 24px;
+    height: 24px;
   }
   .ef-margin-slot.bottom {
-    flex: 1 0 32px;
-    min-height: 32px;
+    flex: 0 0 28px;
+    height: 28px;
   }
 }
 

@@ -317,8 +317,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .excel-shell {
   width: 100%;
-  height: var(--excel-shell-h, clamp(420px, 70dvh, 760px));
-  min-height: 380px;
+  height: var(--excel-shell-h, calc(100dvh - 114px));
+  min-height: 400px;
   display: flex;
   flex-direction: column;
   gap: 10px;
