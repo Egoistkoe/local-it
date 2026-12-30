@@ -49,38 +49,7 @@
     </div>
   </div>
 
-  <!-- Edge Micro-Beacon when stowed (Hidden while drawer is open) -->
-  <Transition name="ef-beacon-slide">
-    <button
-      v-if="stowed && !drawerOpen"
-      type="button"
-      class="ai-edge-beacon"
-      :style="beaconStyle"
-      aria-label="唤醒 AI 助手"
-      title="点击或长按空白处呼出 AI 助手 (Alt+A)"
-      @click="summonAt(beaconAnchorX(), pos.y + 23, true)"
-    >
-      <span class="beacon-core" />
-    </button>
-  </Transition>
-
-  <!-- Freely Draggable Floating Orb Button (Strictly Hidden when Drawer is Open — Zero Overlap!) -->
-  <Transition name="ef-fab-pop">
-    <button
-      v-if="!stowed && !drawerOpen"
-      ref="fabRef"
-      type="button"
-      class="ai-fab"
-      :style="{ transform: `translate3d(${pos.x}px, ${pos.y}px, 0)` }"
-      aria-label="打开或拖动 AI 助手"
-      title="点击展开 AI 助手 · 按住可拖动到任意位置"
-      @pointerdown="onFabPointerDown"
-    >
-      <span class="orb-sphere" aria-hidden="true" />
-    </button>
-  </Transition>
-
-  <!-- Smooth Compositor-Driven Floating AI Chat Window -->
+  <!-- Smooth Compositor-Driven Floating AI Chat Window (Dismiss = Hide Completely, Zero Lingering Icon) -->
   <Transition name="ef-ai-panel">
     <section
       v-if="drawerOpen"
@@ -101,8 +70,15 @@
         </div>
         <div class="ai-hd-actions" @pointerdown.stop>
           <button type="button" class="ai-hd-btn" title="清空对话" @click="messages = []">清空</button>
-          <button type="button" class="ai-hd-btn" title="立即隐身" @click="stowNow">隐身</button>
-          <button type="button" class="ai-hd-btn" aria-label="关闭 AI 助手" @click="closeDrawer">✕</button>
+          <button
+            type="button"
+            class="ai-hd-btn ai-close-btn"
+            title="关闭并隐身 (Esc)"
+            aria-label="关闭并隐身 AI 助手"
+            @click="dismissDrawer"
+          >
+            ✕
+          </button>
         </div>
       </header>
 
@@ -175,10 +151,8 @@ interface ChatMsg {
 const RETICLE_CIRC = 2 * Math.PI * 32
 
 const msg = useMessage()
-const fabRef = ref<HTMLElement | null>(null)
 const msgListRef = ref<HTMLElement | null>(null)
 
-const stowed = ref(true)
 const drawerOpen = ref(false)
 const thinking = ref(false)
 const auraActive = ref(false)
@@ -186,9 +160,9 @@ const isDraggingDrawer = ref(false)
 const inputText = ref('')
 const messages = ref<ChatMsg[]>([])
 
-const pos = reactive({ x: Math.max(24, window.innerWidth - 78), y: Math.max(80, window.innerHeight - 92) })
-const drawerPos = reactive({ x: Math.max(12, window.innerWidth - 420), y: Math.max(62, window.innerHeight - 536) })
-const motionOrigin = reactive({ dx: 0, dy: 14, ox: '85%', oy: '85%' })
+const lastAnchor = reactive({ x: Math.max(120, window.innerWidth - 110), y: 84 })
+const drawerPos = reactive({ x: Math.max(12, window.innerWidth - 420), y: 68 })
+const motionOrigin = reactive({ dx: 0, dy: -12, ox: '85%', oy: '12%' })
 
 const reticle = reactive<{ phase: 'idle' | 'charging' | 'burst'; x: number; y: number; progress: number }>({
   phase: 'idle',
@@ -197,7 +171,6 @@ const reticle = reactive<{ phase: 'idle' | 'charging' | 'burst'; x: number; y: n
   progress: 0,
 })
 
-let stowTimer = 0
 let auraTimer = 0
 let burstTimer = 0
 let holdDelayTimer = 0
@@ -219,19 +192,6 @@ function getDrawerSize() {
   }
 }
 
-const beaconStyle = computed(() => {
-  const onRight = pos.x > window.innerWidth / 2
-  return {
-    top: `${Math.min(window.innerHeight - 86, Math.max(84, pos.y))}px`,
-    left: onRight ? 'auto' : '72px',
-    right: onRight ? '14px' : 'auto',
-  }
-})
-
-function beaconAnchorX() {
-  return pos.x > window.innerWidth / 2 ? window.innerWidth - 26 : 84
-}
-
 const drawerInlineStyle = computed(() => ({
   left: `${drawerPos.x}px`,
   top: `${drawerPos.y}px`,
@@ -241,40 +201,21 @@ const drawerInlineStyle = computed(() => ({
   '--origin-y': motionOrigin.oy,
 }))
 
-function loadSavedPos() {
-  try {
-    const raw = localStorage.getItem('local_it_ai_pos')
-    if (raw) {
-      const p = JSON.parse(raw)
-      if (typeof p.x === 'number' && typeof p.y === 'number') {
-        pos.x = Math.min(window.innerWidth - 64, Math.max(76, p.x))
-        pos.y = Math.min(window.innerHeight - 64, Math.max(64, p.y))
-      }
-    }
-  } catch (_) {}
-}
-
-function savePos() {
-  try { localStorage.setItem('local_it_ai_pos', JSON.stringify({ x: pos.x, y: pos.y })) } catch (_) {}
-}
-
 function anchorDrawer(sourceX?: number, sourceY?: number) {
   const { w, h } = getDrawerSize()
   const vw = window.innerWidth
   const vh = window.innerHeight
-  const sx = sourceX ?? (pos.x + 23)
-  const sy = sourceY ?? (pos.y + 23)
+  const sx = sourceX ?? lastAnchor.x
+  const sy = sourceY ?? lastAnchor.y
 
-  let dx = sx > vw / 2 ? sx - w - 12 : sx + 18
-  let dy = sy > vh / 2 ? sy - h + 32 : sy - 20
-  // On compact viewports center nicely horizontally
+  let dx = sx > vw / 2 ? sx - w - 14 : sx + 18
+  let dy = sy > vh / 2 ? sy - h + 28 : sy - 16
   if (vw < 540) {
     dx = Math.round((vw - w) / 2)
   }
   drawerPos.x = Math.max(12, Math.min(vw - w - 12, Math.round(dx)))
   drawerPos.y = Math.max(60, Math.min(vh - h - 12, Math.round(dy)))
 
-  // Compute subtle, natural directional origin relative to drawer box
   const relX = Math.max(8, Math.min(92, Math.round(((sx - drawerPos.x) / w) * 100)))
   const relY = Math.max(8, Math.min(92, Math.round(((sy - drawerPos.y) / h) * 100)))
   motionOrigin.ox = `${relX}%`
@@ -289,8 +230,6 @@ function anchorDrawer(sourceX?: number, sourceY?: number) {
 }
 
 function clampOnResize() {
-  pos.x = Math.min(Math.max(76, pos.x), Math.max(76, window.innerWidth - 64))
-  pos.y = Math.min(Math.max(64, pos.y), Math.max(64, window.innerHeight - 64))
   if (drawerOpen.value) anchorDrawer()
 }
 
@@ -310,20 +249,16 @@ function triggerReticleBurst(cx: number, cy: number) {
   reticle.y = cy
   reticle.progress = 1
   reticle.phase = 'burst'
-  // Deterministic unmount — never leaves a lingering ring on screen
   burstTimer = window.setTimeout(() => {
     reticle.phase = 'idle'
     reticle.progress = 0
   }, 260)
 }
 
-function summonAt(x: number, y: number, openPanel = true, showBurst = true) {
-  clearTimeout(stowTimer)
+function summonAt(x: number, y: number, showBurst = true) {
   clearTimeout(auraTimer)
-  stowed.value = false
-  pos.x = Math.min(Math.max(76, Math.round(x - 23)), Math.max(76, window.innerWidth - 64))
-  pos.y = Math.min(Math.max(64, Math.round(y - 23)), Math.max(64, window.innerHeight - 64))
-  savePos()
+  lastAnchor.x = x
+  lastAnchor.y = y
 
   if (showBurst) {
     triggerReticleBurst(x, y)
@@ -332,61 +267,20 @@ function summonAt(x: number, y: number, openPanel = true, showBurst = true) {
   }
 
   auraActive.value = true
-  if (openPanel) {
-    anchorDrawer(x, y)
-    drawerOpen.value = true
-  }
+  anchorDrawer(x, y)
+  drawerOpen.value = true
+
   auraTimer = window.setTimeout(() => {
     auraActive.value = false
   }, 850)
 }
 
-function closeDrawer() {
+/* Unified Close & Hide — leaves ZERO floating icon behind */
+function dismissDrawer() {
   clearReticleImmediately()
+  clearTimeout(auraTimer)
+  auraActive.value = false
   drawerOpen.value = false
-  clearTimeout(stowTimer)
-  stowTimer = window.setTimeout(() => {
-    if (!drawerOpen.value) stowed.value = true
-  }, 6500)
-}
-
-function stowNow() {
-  clearReticleImmediately()
-  clearTimeout(stowTimer)
-  drawerOpen.value = false
-  stowed.value = true
-}
-
-/* Dragging the Floating Orb */
-function onFabPointerDown(e: PointerEvent) {
-  if (e.button !== 0) return
-  clearTimeout(stowTimer)
-  const startX = e.clientX
-  const startY = e.clientY
-  const origX = pos.x
-  const origY = pos.y
-  let moved = false
-  const el = fabRef.value
-  el?.setPointerCapture?.(e.pointerId)
-
-  const onMove = (ev: PointerEvent) => {
-    const dx = ev.clientX - startX
-    const dy = ev.clientY - startY
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true
-    pos.x = Math.min(Math.max(76, Math.round(origX + dx)), Math.max(76, window.innerWidth - 64))
-    pos.y = Math.min(Math.max(64, Math.round(origY + dy)), Math.max(64, window.innerHeight - 64))
-  }
-  const onUp = () => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-    savePos()
-    if (!moved) {
-      anchorDrawer(pos.x + 23, pos.y + 23)
-      drawerOpen.value = true
-    }
-  }
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
 }
 
 /* Dragging the Chat Window by its Header */
@@ -412,10 +306,10 @@ function onDrawerDragStart(e: PointerEvent) {
   window.addEventListener('pointerup', onUp)
 }
 
-/* Long-press blank space anywhere to summon AI */
+/* Long-press any surrounding blank margin or open canvas area to summon AI */
 function isBlankTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false
-  if (target.closest('button, a, input, textarea, select, [contenteditable], .vxe-table, .n-modal, .n-dialog, .ai-drawer, .ai-fab, .ai-edge-beacon, .n-menu, .ef-rail')) {
+  if (target.closest('button, a, input, textarea, select, [contenteditable], .vxe-table, .n-data-table, .n-modal, .n-dialog, .ai-drawer, .n-menu, .ef-rail, .app-topbar')) {
     return false
   }
   return true
@@ -455,7 +349,7 @@ function onGlobalPointerDown(e: PointerEvent) {
       if (p >= 1) {
         holding = false
         holdRaf = 0
-        summonAt(holdOrigin.x, holdOrigin.y, true, true)
+        summonAt(holdOrigin.x, holdOrigin.y, true)
       } else {
         holdRaf = requestAnimationFrame(tick)
       }
@@ -474,22 +368,21 @@ function onGlobalPointerMove(e: PointerEvent) {
 function onGlobalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && drawerOpen.value) {
     e.preventDefault()
-    closeDrawer()
+    dismissDrawer()
     return
   }
   if (e.altKey && e.key.toLowerCase() === 'a') {
     e.preventDefault()
-    if (drawerOpen.value) closeDrawer()
-    else summonAt(pos.x + 23, pos.y + 23, true, false)
+    if (drawerOpen.value) dismissDrawer()
+    else summonAt(window.innerWidth - 110, 82, false)
   }
 }
 
 function onSummonEvent() {
   if (drawerOpen.value) {
-    closeDrawer()
+    dismissDrawer()
   } else {
-    // Summon cleanly near top-right action trigger without a stray mid-screen circle
-    summonAt(window.innerWidth - 96, 86, true, false)
+    summonAt(window.innerWidth - 110, 82, false)
   }
 }
 
@@ -538,7 +431,6 @@ async function confirmAction(act: { action_id: string; resolved?: string }, appr
 }
 
 onMounted(() => {
-  loadSavedPos()
   window.addEventListener('pointerdown', onGlobalPointerDown)
   window.addEventListener('pointermove', onGlobalPointerMove)
   window.addEventListener('pointerup', cancelHold)
@@ -552,7 +444,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cancelHold()
   clearReticleImmediately()
-  clearTimeout(stowTimer)
   clearTimeout(auraTimer)
   window.removeEventListener('pointerdown', onGlobalPointerDown)
   window.removeEventListener('pointermove', onGlobalPointerMove)
@@ -651,72 +542,6 @@ onBeforeUnmount(() => {
   }
 }
 
-/* Endfield Tactical Edge Micro-Beacon */
-.ai-edge-beacon {
-  position: fixed;
-  z-index: var(--z-ai);
-  width: 22px;
-  height: 44px;
-  border: 1px solid var(--border-strong);
-  background: #15161a;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  padding: 0;
-  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
-  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease-out);
-}
-.ai-edge-beacon:hover {
-  transform: translateX(-3px);
-  border-color: var(--ef-yellow);
-}
-.beacon-core {
-  width: 4px;
-  height: 18px;
-  background: linear-gradient(180deg, #fffa00 0 68%, #48d2a0 68% 100%);
-}
-
-/* Draggable Endfield Chamfered Tactical Orb (GPU translate3d positioning) */
-.ai-fab {
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: var(--z-ai);
-  width: 46px;
-  height: 46px;
-  border: 1px solid var(--ef-yellow);
-  background: #15161a;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: grab;
-  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
-  padding: 0;
-  user-select: none;
-  touch-action: none;
-  transition: border-color 150ms var(--ease-out), opacity 150ms var(--ease-out);
-}
-.ai-fab:active { cursor: grabbing; }
-.ai-fab:hover .orb-sphere { transform: rotate(45deg) scale(1.12); }
-
-.orb-sphere {
-  width: 17px;
-  height: 17px;
-  background: var(--ef-yellow);
-  transform: rotate(45deg);
-  position: relative;
-  transition: transform 160ms var(--ease-out);
-}
-.orb-sphere::after {
-  content: "";
-  position: absolute;
-  inset: 4px;
-  background: #15161a;
-}
-
 /* Floating Endfield Chat Drawer */
 .ai-drawer {
   position: fixed;
@@ -728,7 +553,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   border-color: var(--border-strong);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
-  transform-origin: var(--origin-x, 85%) var(--origin-y, 85%);
+  transform-origin: var(--origin-x, 85%) var(--origin-y, 12%);
 }
 .ai-drawer.dragging {
   transition: none !important;
@@ -763,39 +588,16 @@ onBeforeUnmount(() => {
 .ef-ai-panel-enter-from,
 .ef-ai-panel-leave-to {
   opacity: 0;
-  transform: translate3d(var(--enter-dx, 0px), var(--enter-dy, 12px), 0) scale(0.92);
-}
-
-.ef-fab-pop-enter-active,
-.ef-fab-pop-leave-active {
-  transition: opacity 150ms var(--ease-out);
-}
-.ef-fab-pop-enter-from,
-.ef-fab-pop-leave-to {
-  opacity: 0;
-}
-
-.ef-beacon-slide-enter-active,
-.ef-beacon-slide-leave-active {
-  transition: opacity 160ms var(--ease-out), transform 180ms var(--ease-out);
-}
-.ef-beacon-slide-enter-from,
-.ef-beacon-slide-leave-to {
-  opacity: 0;
-  transform: translateX(8px);
+  transform: translate3d(var(--enter-dx, 0px), var(--enter-dy, -12px), 0) scale(0.92);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ef-ai-panel-enter-active,
-  .ef-ai-panel-leave-active,
-  .ef-beacon-slide-enter-active,
-  .ef-beacon-slide-leave-active {
+  .ef-ai-panel-leave-active {
     transition: opacity 110ms linear;
   }
   .ef-ai-panel-enter-from,
-  .ef-ai-panel-leave-to,
-  .ef-beacon-slide-enter-from,
-  .ef-beacon-slide-leave-to {
+  .ef-ai-panel-leave-to {
     transform: none;
   }
   .ai-top-bar {
@@ -846,7 +648,7 @@ onBeforeUnmount(() => {
 .ai-hd-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 .ai-hd-btn {
@@ -863,6 +665,19 @@ onBeforeUnmount(() => {
   background: var(--bg-hover);
   border-color: var(--border-strong);
   color: var(--ink);
+}
+.ai-close-btn {
+  width: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+.ai-close-btn:hover {
+  background: #141414;
+  border-color: var(--ef-yellow);
+  color: #fffa00;
 }
 
 .ai-msg-list {

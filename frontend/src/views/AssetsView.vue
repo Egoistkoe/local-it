@@ -832,6 +832,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  --excel-shell-h: clamp(380px, 64dvh, 700px);
 }
 .hub-tabs {
   display: flex;
