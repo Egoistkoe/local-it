@@ -1,7 +1,10 @@
 <template>
   <header class="ef-sec-head">
     <div class="ef-sec-left">
-      <div class="ef-micro-en mono">LOCAL-IT // {{ code || 'PROTOCOL' }}</div>
+      <div class="ef-micro-row">
+        <span class="ef-micro-en mono">LOCAL-IT // {{ code || 'PROTOCOL' }}</span>
+        <span class="ef-prism-bar" aria-hidden="true" />
+      </div>
       <div class="ef-slug-row">
         <span class="ef-arrow-block" :class="{ settled }">
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
@@ -60,17 +63,23 @@ onMounted(() => {
   background: var(--ef-yellow);
 }
 
+.ef-micro-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
 .ef-micro-en {
   font-size: 10px;
   letter-spacing: 0.16em;
   color: var(--muted);
-  margin-bottom: 6px;
 }
 
 .ef-slug-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   margin-bottom: 6px;
 }
 

@@ -143,14 +143,14 @@ def get_overview_stats() -> Dict[str, Any]:
     now = datetime.now()
     month_start = now.strftime("%Y-%m-01 00:00:00")
     month_row = query_one("SELECT COUNT(*) AS cnt, COALESCE(SUM(purchase_cost), 0) AS cost FROM assets WHERE created_at >= %s", (month_start,)) or {}
-    by_status = query_all("SELECT IF(status='', '未设定', status) AS name, COUNT(*) AS cnt FROM assets GROUP BY name ORDER BY cnt DESC")
+    by_status = query_all("SELECT IF(COALESCE(status, '')='', '未设定', status) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC")
     by_category = query_all(
-        "SELECT IF(category='', '未分类', category) AS name, COUNT(*) AS cnt, COALESCE(SUM(purchase_cost), 0) AS cost FROM assets GROUP BY name ORDER BY cnt DESC LIMIT 12"
+        "SELECT IF(COALESCE(category, '')='', '未分类', category) AS name, COUNT(*) AS cnt, COALESCE(SUM(purchase_cost), 0) AS cost FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 12"
     )
     for r in by_category:
         r["cost"] = round(float(r.get("cost") or 0), 2)
-    by_dept = query_all("SELECT IF(department='', '未分配部门', department) AS name, COUNT(*) AS cnt FROM assets GROUP BY name ORDER BY cnt DESC LIMIT 10")
-    by_location = query_all("SELECT IF(location='', '未填写位置', location) AS name, COUNT(*) AS cnt FROM assets GROUP BY name ORDER BY cnt DESC LIMIT 10")
+    by_dept = query_all("SELECT IF(COALESCE(department, '')='', '未分配部门', department) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 10")
+    by_location = query_all("SELECT IF(COALESCE(location, '')='', '未填写位置', location) AS name, COUNT(*) AS cnt FROM assets GROUP BY 1 ORDER BY cnt DESC LIMIT 10")
     return {
         "total_assets": int(total_row.get("total") or 0),
         "total_cost": round(float(total_row.get("total_cost") or 0), 2),

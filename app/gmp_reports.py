@@ -107,8 +107,8 @@ def get_gmp_stats() -> Dict[str, Any]:
         FROM gmp_assets
         """
     ) or {}
-    by_sccm = query_all("SELECT IF(sccm_status='', '未填写', sccm_status) AS name, COUNT(*) AS cnt FROM gmp_assets GROUP BY name ORDER BY cnt DESC LIMIT 10") if "sccm_status" in cols else []
-    by_dept = query_all("SELECT IF(department='', '未填写', department) AS name, COUNT(*) AS cnt FROM gmp_assets GROUP BY name ORDER BY cnt DESC LIMIT 10") if "department" in cols else []
+    by_sccm = query_all("SELECT IF(COALESCE(sccm_status, '')='', '未填写', sccm_status) AS name, COUNT(*) AS cnt FROM gmp_assets GROUP BY 1 ORDER BY cnt DESC LIMIT 10") if "sccm_status" in cols else []
+    by_dept = query_all("SELECT IF(COALESCE(department, '')='', '未填写', department) AS name, COUNT(*) AS cnt FROM gmp_assets GROUP BY 1 ORDER BY cnt DESC LIMIT 10") if "department" in cols else []
     return {
         "total": int(row.get("total") or 0),
         "gmp_count": int(row.get("gmp_count") or 0),
