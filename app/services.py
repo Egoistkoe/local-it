@@ -15,9 +15,18 @@ ASSET_LABELS = {
     "warranty_months": "保修(月)", "specs": "配置规格", "notes": "备注",
 }
 
-# Core columns on `assets` table tightly coupled to checkout/checkin, maintenance, loans, recycle pool & dashboard KPIs.
-# Never allow DROP COLUMN or logical deletion; only label/group/order/visibility customization is permitted.
-ASSET_CORE_LOCKED_KEYS = frozenset(ASSET_LABELS.keys())
+# Minimal 5-skeleton core architecture:
+# - 2 cross-module anchor keys: asset_tag, serial_number
+# - 3 lifecycle flow-engine keys: status, employee_name, department
+# All other 10 descriptive columns and user-added custom fields are freely addable/deletable.
+ASSET_ANCHOR_KEYS = frozenset({"asset_tag", "serial_number"})
+ASSET_ENGINE_KEYS = frozenset({"status", "employee_name", "department"})
+ASSET_CORE_LOCKED_KEYS = ASSET_ANCHOR_KEYS | ASSET_ENGINE_KEYS
+
+
+def active_asset_columns() -> List[str]:
+    existing = set(existing_columns("assets"))
+    return [c for c in ASSET_LABELS.keys() if c in existing]
 
 
 GMP_LABELS = dict(GMP_FIELD_DEFS)
@@ -80,6 +89,14 @@ def _get_cf_defs(scope: str) -> List[Dict[str, Any]]:
                 opts = json.loads(r["options_json"])
             except Exception:
                 opts = []
+        cats = []
+        if r.get("categories_json"):
+            try:
+                parsed_cats = json.loads(r["categories_json"])
+                if isinstance(parsed_cats, list):
+                    cats = [str(c).strip() for c in parsed_cats if str(c).strip()]
+            except Exception:
+                cats = []
         out.append({
             "id": r["id"],
             "scope": r["scope"],
@@ -87,6 +104,7 @@ def _get_cf_defs(scope: str) -> List[Dict[str, Any]]:
             "label": r["label"],
             "field_type": r["field_type"],
             "options": opts,
+            "categories": cats,
             "sort_order": r["sort_order"],
         })
     return out
@@ -119,6 +137,156 @@ def _extract_row_sn(row: Dict[str, Any]) -> str:
     return ""
 
 
+def _norm_label(label: str) -> str:
+    return "".join(str(label or "").strip().lower().replace("（", "(").replace("）", ")").split())
+
+
+def _resolved_asset_layout() -> List[Dict[str, Any]]:
+    """Return effective master `asset` layout items (respecting saved order/labels/custom fields)."""
+    defaults = _default_layout_items("asset")
+    default_map = {item["key"]: item for item in defaults}
+    saved = load_layouts().get("asset") or []
+    result: List[Dict[str, Any]] = []
+    seen = set()
+    deleted_keys = set()
+    for s in saved:
+        k = s.get("key")
+        if not k or k in EXCLUDED_AUDIT_KEYS:
+            continue
+        if s.get("deleted") and k not in ASSET_CORE_LOCKED_KEYS:
+            deleted_keys.add(k)
+            continue
+        if k in default_map and k not in seen:
+            item = dict(default_map[k])
+            if s.get("label"):
+                item["label"] = str(s["label"]).strip()
+            if s.get("group"):
+                item["group"] = str(s["group"]).strip()
+            if "visible" in s:
+                item["visible"] = bool(s.get("visible", True))
+            result.append(item)
+            seen.add(k)
+    for item in defaults:
+        if item["key"] not in seen and item["key"] not in deleted_keys:
+            result.append(item)
+    return result
+
+
+def _format_anchor_payload(asset_row: Dict[str, Any], asset_layout: List[Dict[str, Any]], match_by: str) -> Dict[str, Any]:
+    """Build dynamic master-asset anchor payload with ref_values, label lookup map, and ordered display_fields."""
+    row = dict(asset_row)
+    _attach_custom_fields(row)
+    cf = row.get("custom_fields") or {}
+
+    ref_values: Dict[str, str] = {}
+    by_label: Dict[str, str] = {}
+    display_fields: List[Dict[str, Any]] = []
+
+    for item in asset_layout:
+        k = item["key"]
+        lbl = item.get("label") or k
+        if item.get("is_custom") or str(k).startswith("cf:"):
+            fk = item.get("field_key") or str(k).replace("cf:", "", 1)
+            raw_v = cf.get(fk, "")
+            val = "" if raw_v is None else str(raw_v).strip()
+            ref_values[k] = val
+            ref_values[fk] = val
+        else:
+            raw_v = row.get(k, "")
+            val = "" if raw_v is None else str(raw_v).strip()
+            if k == "purchase_date" and val:
+                val = val[:10]
+            ref_values[k] = val
+        if lbl and val != "":
+            by_label[_norm_label(lbl)] = val
+        display_fields.append({
+            "key": k,
+            "label": lbl,
+            "group": item.get("group") or "基础信息",
+            "value": val,
+        })
+
+    # Common label aliases to boost cross-ledger auto-fill hit rate
+    alias_map = {
+        "资产号": "asset_tag", "固资号": "asset_tag", "计算机资产号": "asset_tag", "资产编号": "asset_tag",
+        "序列号": "serial_number", "sn": "serial_number", "sn码": "serial_number", "计算机序列号": "serial_number", "序列号(sn)": "serial_number",
+        "型号": "model", "计算机型号": "model", "设备型号": "model",
+        "部门": "department", "所属部门": "department", "使用部门": "department",
+        "位置": "location", "存放位置": "location", "基地位置": "location",
+        "领用人": "employee_name", "使用人": "employee_name", "保管人": "employee_name",
+        "资产名称": "name", "设备名称": "name", "名称": "name",
+        "品牌": "brand", "厂商": "brand", "分类": "category", "设备分类": "category",
+        "状态": "status", "当前状态": "status", "配置": "specs", "配置规格": "specs",
+    }
+    for alias, src_key in alias_map.items():
+        if src_key in ref_values and ref_values[src_key] != "":
+            by_label.setdefault(_norm_label(alias), ref_values[src_key])
+
+    payload = {
+        "id": row.get("id"),
+        "asset_tag": str(row.get("asset_tag") or "").strip(),
+        "serial_number": str(row.get("serial_number") or "").strip(),
+        "status": str(row.get("status") or "").strip(),
+        "employee_name": str(row.get("employee_name") or "").strip(),
+        "department": str(row.get("department") or "").strip(),
+        "name": str(row.get("name") or "").strip(),
+        "category": str(row.get("category") or "").strip(),
+        "brand": str(row.get("brand") or "").strip(),
+        "model": str(row.get("model") or "").strip(),
+        "location": str(row.get("location") or "").strip(),
+        "custom_fields": cf,
+        "match_by": match_by,
+        "ref_values": ref_values,
+        "by_label": by_label,
+        "display_fields": display_fields,
+    }
+    return payload
+
+
+def resolve_ref_value(linked_asset: Optional[Dict[str, Any]], ref_key: str) -> str:
+    """Resolve a VLOOKUP reference key (e.g. 'status', 'location', 'cf:hostname') from linked_asset."""
+    if not linked_asset or not ref_key:
+        return ""
+    clean = ref_key[4:] if ref_key.startswith("ref:") else ref_key
+    rv = linked_asset.get("ref_values") or {}
+    if clean in rv:
+        return str(rv.get(clean) or "")
+    if clean.startswith("cf:") and clean[3:] in rv:
+        return str(rv.get(clean[3:]) or "")
+    val = linked_asset.get(clean)
+    return "" if val is None else str(val)
+
+
+def resolve_master_asset(asset_tag: str = "", serial_number: str = "", q: str = "") -> Optional[Dict[str, Any]]:
+    """Lookup a single master asset by asset_tag (priority 1) or serial_number (priority 2)."""
+    tag = str(asset_tag or "").strip()
+    sn = str(serial_number or "").strip()
+    kw = str(q or "").strip()
+
+    row = None
+    match_by = "asset_tag"
+    if tag:
+        row = query_one("SELECT * FROM assets WHERE asset_tag=%s LIMIT 1", (tag,))
+        if row:
+            match_by = "asset_tag"
+    if not row and sn:
+        row = query_one("SELECT * FROM assets WHERE LOWER(TRIM(serial_number))=LOWER(%s) AND TRIM(serial_number)<>'' LIMIT 1", (sn,))
+        if row:
+            match_by = "serial_number"
+    if not row and kw:
+        row = query_one("SELECT * FROM assets WHERE asset_tag=%s LIMIT 1", (kw,))
+        if row:
+            match_by = "asset_tag"
+        else:
+            row = query_one("SELECT * FROM assets WHERE LOWER(TRIM(serial_number))=LOWER(%s) AND TRIM(serial_number)<>'' LIMIT 1", (kw,))
+            if row:
+                match_by = "serial_number"
+    if not row:
+        return None
+    asset_layout = _resolved_asset_layout()
+    return _format_anchor_payload(row, asset_layout, match_by)
+
+
 def _attach_asset_anchors(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Batch-resolve weak anchors to master `assets` table: asset_tag first, serial_number fallback."""
     if not rows:
@@ -136,18 +304,16 @@ def _attach_asset_anchors(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         conds.append("asset_tag IN (" + ",".join(["%s"] * len(tags)) + ")")
         params.extend(tags)
     if sns:
-        conds.append("serial_number IN (" + ",".join(["%s"] * len(sns)) + ")")
+        conds.append("LOWER(TRIM(serial_number)) IN (" + ",".join(["LOWER(%s)"] * len(sns)) + ")")
         params.extend(sns)
 
     by_tag: Dict[str, Dict[str, Any]] = {}
     by_sn: Dict[str, Dict[str, Any]] = {}
+    asset_layout: List[Dict[str, Any]] = []
     try:
+        asset_layout = _resolved_asset_layout()
         matched = query_all(
-            f"""
-            SELECT id, asset_tag, serial_number, name, category, brand, model, status, employee_name, department, location
-            FROM assets
-            WHERE {' OR '.join(conds)}
-            """,
+            f"SELECT * FROM assets WHERE {' OR '.join(conds)}",
             tuple(params),
         )
         for a in matched:
@@ -164,9 +330,9 @@ def _attach_asset_anchors(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         t = str(r.get("asset_tag") or "").strip()
         s = _extract_row_sn(r).lower()
         if t and t in by_tag:
-            r["linked_asset"] = {**by_tag[t], "match_by": "asset_tag"}
+            r["linked_asset"] = _format_anchor_payload(by_tag[t], asset_layout, "asset_tag")
         elif s and s in by_sn:
-            r["linked_asset"] = {**by_sn[s], "match_by": "serial_number"}
+            r["linked_asset"] = _format_anchor_payload(by_sn[s], asset_layout, "serial_number")
         else:
             r["linked_asset"] = None
     return rows
@@ -268,26 +434,26 @@ def _default_layout_items(scope: str) -> List[Dict[str, Any]]:
     elif scope == "asset":
         existing_asset_cols = set(existing_columns("assets"))
         all_asset = [
-            {"key": "asset_tag", "label": "固资号", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "field_type": "text", "options": []},
-            {"key": "serial_number", "label": "序列号(SN)", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "field_type": "text", "options": []},
-            {"key": "name", "label": "资产名称", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "field_type": "text", "options": []},
-            {"key": "category", "label": "分类", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "field_type": "select", "options": ["笔记本", "台式机", "显示器", "外设", "网络设备", "服务器", "其他"]},
-            {"key": "brand", "label": "品牌", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "field_type": "select", "options": ["Lenovo", "Dell", "HP", "Apple", "华为", "华硕", "微软", "思科", "H3C", "其他"]},
-            {"key": "model", "label": "型号", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "field_type": "text", "options": []},
-            {"key": "status", "label": "状态", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "field_type": "select", "options": ["在库", "已领用", "借用中", "维修中", "已报废"]},
-            {"key": "employee_name", "label": "领用人", "group": "归属与位置", "is_custom": False, "visible": True, "locked": True, "field_type": "text", "options": []},
-            {"key": "department", "label": "所属部门", "group": "归属与位置", "is_custom": False, "visible": True, "locked": True, "field_type": "select", "options": ["IT部", "研发部", "生产部", "质量部", "行政部", "财务部"]},
-            {"key": "location", "label": "存放位置", "group": "归属与位置", "is_custom": False, "visible": True, "locked": True, "field_type": "select", "options": ["IT 仓库", "办公区", "机房", "实验室"]},
-            {"key": "purchase_date", "label": "采购日期", "group": "采购与维保", "is_custom": False, "visible": False, "locked": True, "field_type": "date", "options": []},
-            {"key": "purchase_cost", "label": "采购金额", "group": "采购与维保", "is_custom": False, "visible": False, "locked": True, "field_type": "number", "options": []},
-            {"key": "warranty_months", "label": "保修(月)", "group": "采购与维保", "is_custom": False, "visible": False, "locked": True, "field_type": "number", "options": []},
-            {"key": "specs", "label": "配置规格", "group": "配置与备注", "is_custom": False, "visible": True, "locked": True, "field_type": "text", "options": []},
-            {"key": "notes", "label": "备注", "group": "配置与备注", "is_custom": False, "visible": True, "locked": True, "field_type": "textarea", "options": []},
+            {"key": "asset_tag", "label": "固资号", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "lock_role": "anchor", "field_type": "text", "options": [], "categories": []},
+            {"key": "serial_number", "label": "序列号(SN)", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "lock_role": "anchor", "field_type": "text", "options": [], "categories": []},
+            {"key": "name", "label": "资产名称", "group": "基础信息", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "text", "options": [], "categories": []},
+            {"key": "category", "label": "分类", "group": "基础信息", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "select", "options": ["笔记本", "台式机", "显示器", "外设", "网络设备", "服务器", "其他"], "categories": []},
+            {"key": "brand", "label": "品牌", "group": "基础信息", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "select", "options": ["Lenovo", "Dell", "HP", "Apple", "华为", "华硕", "微软", "思科", "H3C", "其他"], "categories": []},
+            {"key": "model", "label": "型号", "group": "基础信息", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "text", "options": [], "categories": []},
+            {"key": "status", "label": "状态", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "lock_role": "engine", "field_type": "select", "options": ["在库", "已领用", "借用中", "维修中", "已报废"], "categories": []},
+            {"key": "employee_name", "label": "领用人", "group": "归属与位置", "is_custom": False, "visible": True, "locked": True, "lock_role": "engine", "field_type": "text", "options": [], "categories": []},
+            {"key": "department", "label": "所属部门", "group": "归属与位置", "is_custom": False, "visible": True, "locked": True, "lock_role": "engine", "field_type": "select", "options": ["IT部", "研发部", "生产部", "质量部", "行政部", "财务部"], "categories": []},
+            {"key": "location", "label": "存放位置", "group": "归属与位置", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "select", "options": ["IT 仓库", "办公区", "机房", "实验室"], "categories": []},
+            {"key": "purchase_date", "label": "采购日期", "group": "采购与维保", "is_custom": False, "visible": False, "locked": False, "lock_role": "", "field_type": "date", "options": [], "categories": []},
+            {"key": "purchase_cost", "label": "采购金额", "group": "采购与维保", "is_custom": False, "visible": False, "locked": False, "lock_role": "", "field_type": "number", "options": [], "categories": []},
+            {"key": "warranty_months", "label": "保修(月)", "group": "采购与维保", "is_custom": False, "visible": False, "locked": False, "lock_role": "", "field_type": "number", "options": [], "categories": []},
+            {"key": "specs", "label": "配置规格", "group": "配置与备注", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "text", "options": [], "categories": []},
+            {"key": "notes", "label": "备注", "group": "配置与备注", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "textarea", "options": [], "categories": []},
         ]
         base = [x for x in all_asset if x["key"] in existing_asset_cols]
     else:
         base = [
-            {"key": "asset_tag", "label": "编号 / 固资号", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "field_type": "text", "options": []},
+            {"key": "asset_tag", "label": "编号 / 固资号", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "lock_role": "anchor", "field_type": "text", "options": [], "categories": []},
         ]
     for d in _get_cf_defs(scope):
         base.append({
@@ -299,7 +465,9 @@ def _default_layout_items(scope: str) -> List[Dict[str, Any]]:
             "is_custom": True,
             "visible": True,
             "locked": False,
+            "lock_role": "",
             "field_type": d["field_type"],
             "options": d["options"],
+            "categories": d.get("categories") or [],
         })
     return base

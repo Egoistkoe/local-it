@@ -162,22 +162,52 @@ def generate_gmp_template() -> bytes:
 
 
 def export_gmp_excel() -> Dict[str, Any]:
+    import json
+    from app.config import load_layouts
+    from app.services import _attach_asset_anchors, _attach_custom_fields, _get_cf_defs, resolve_ref_value
+
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
     filename = f"local-it_GMP台账_{now.strftime('%Y%m%d_%H%M%S')}.xlsx"
     filepath = REPORTS_DIR / filename
 
     fields = active_gmp_fields()
-    select_parts = [f"`{col}` AS '{label}'" for col, label in fields]
-    select_parts.extend([
-        "DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i') AS '修改时间'",
-        "updated_by AS '更新人'",
-        "DATE_FORMAT(last_modified_at, '%Y-%m-%d %H:%i') AS '最后修改时间'",
-        "last_modified_by AS '最后修改人'",
-    ])
-    rows = query_all(f"SELECT {', '.join(select_parts)} FROM gmp_assets ORDER BY id DESC")
-    headers = [label for _, label in fields] + ["修改时间", "更新人", "最后修改时间", "最后修改人"]
-    df = pd.DataFrame(rows) if rows else pd.DataFrame(columns=headers)
+    raw_rows = query_all("SELECT * FROM gmp_assets ORDER BY id DESC")
+    for r in raw_rows:
+        _attach_custom_fields(r)
+    _attach_asset_anchors(raw_rows)
+
+    cf_defs = _get_cf_defs("gmp")
+    saved_layout = load_layouts().get("gmp") or []
+    ref_cols = [
+        c for c in saved_layout
+        if (c.get("is_ref") or str(c.get("key") or "").startswith("ref:")) and c.get("visible", True)
+    ]
+
+    headers = (
+        [label for _, label in fields]
+        + [d["label"] for d in cf_defs]
+        + [f"[引用]{c.get('label') or c.get('ref_key')}" for c in ref_cols]
+        + ["修改时间", "更新人", "最后修改时间", "最后修改人"]
+    )
+    out_rows: List[Dict[str, Any]] = []
+    for r in raw_rows:
+        item: Dict[str, Any] = {}
+        for col, label in fields:
+            item[label] = r.get(col, "")
+        cf = r.get("custom_fields") or {}
+        for d in cf_defs:
+            item[d["label"]] = cf.get(d["field_key"], "")
+        for c in ref_cols:
+            ref_lbl = f"[引用]{c.get('label') or c.get('ref_key')}"
+            item[ref_lbl] = resolve_ref_value(r.get("linked_asset"), c.get("ref_key") or c["key"])
+        item["修改时间"] = str(r.get("updated_at") or "")[:16]
+        item["更新人"] = r.get("updated_by") or ""
+        item["最后修改时间"] = str(r.get("last_modified_at") or "")[:16]
+        item["最后修改人"] = r.get("last_modified_by") or ""
+        out_rows.append(item)
+
+    df = pd.DataFrame(out_rows, columns=headers) if out_rows else pd.DataFrame(columns=headers)
 
     stats = get_gmp_stats()
     df_sum = pd.DataFrame([

@@ -114,6 +114,7 @@ class CustomFieldBody(BaseModel):
     field_key: str = ""
     field_type: str = "text"
     options: List[str] = []
+    categories: List[str] = []
 
 
 class CustomFieldReorderBody(BaseModel):

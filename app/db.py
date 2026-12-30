@@ -399,6 +399,7 @@ def init_db() -> None:
                 """
             )
             cur.execute("ALTER TABLE custom_field_defs MODIFY COLUMN scope VARCHAR(64) NOT NULL DEFAULT 'asset'")
+            _ensure_column(cur, "custom_field_defs", "categories_json", "TEXT NULL")
             _ensure_column(cur, "assets", "custom_fields_json", "TEXT NULL")
             _ensure_column(cur, "assets", "updated_by", "VARCHAR(100) NOT NULL DEFAULT ''")
             _ensure_column(cur, "gmp_assets", "custom_fields_json", "TEXT NULL")
@@ -410,6 +411,7 @@ def init_db() -> None:
             _ensure_column(cur, "admin_users", "is_active", "TINYINT(1) NOT NULL DEFAULT 1")
             _record_migration(cur, 1, "initial schema")
             _record_migration(cur, 2, "add admin_users.token_version and is_active for session revocation")
+            _record_migration(cur, 3, "add custom_field_defs.categories_json for category-scoped fields")
 
             cur.execute(
                 """
