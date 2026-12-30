@@ -15,7 +15,7 @@
         <div class="tier-head">
           <span class="tier-num mono">01</span>
           <span class="tier-title">侧边栏一级核心模块</span>
-          <span class="tier-sub">独立一级导航 · 核心联动字段锁定防删，可改名与自由扩展字段</span>
+          <span class="tier-sub">独立一级导航 · 仅锁定 5 个核心骨架（固资号/SN 双锚点 + 状态/领用人/部门流转引擎），其余所有属性均可自由增删</span>
         </div>
         <div class="mod-grid">
           <div
@@ -45,7 +45,7 @@
         <div class="tier-head">
           <span class="tier-num mono">02</span>
           <span class="tier-title">「业务台账」下属子模块</span>
-          <span class="tier-sub">挂载于侧边栏「业务台账」分类下 · 均支持固资号 / SN 双键弱锚定主资产</span>
+          <span class="tier-sub">挂载于侧边栏「业务台账」分类下 · 支持固资号 / SN 自动带出主资产，并可挂载实时引用列 (VLOOKUP)</span>
         </div>
         <div class="mod-grid">
           <div
@@ -87,6 +87,7 @@
         </div>
         <div class="sec-tools">
           <n-input v-model:value="filterQ" size="small" clearable placeholder="搜索字段名 / key..." style="width: 200px" />
+          <n-button v-if="activeScope !== 'asset'" size="small" type="info" secondary @click="openRefModal">+ 引用主资产列</n-button>
           <n-button size="small" secondary @click="addGroup">+ 新增分组</n-button>
           <n-button size="small" secondary @click="resetLayout">恢复默认</n-button>
           <n-button size="small" type="primary" :loading="saving" @click="saveLayout">保存排版</n-button>
@@ -111,19 +112,24 @@
           </div>
 
           <div class="field-grid">
-            <div v-for="f in grp.items" :key="f.key" class="field-card" :class="{ hiddenField: f.visible === false }">
+            <div v-for="f in grp.items" :key="f.key" class="field-card" :class="{ hiddenField: f.visible === false, refCard: f.is_ref || String(f.key).startsWith('ref:') }">
               <div class="field-main">
                 <div class="field-label-row">
                   <span class="field-label truncate">{{ f.label }}</span>
-                  <span v-if="f.locked" class="lock-pill" title="核心联动字段已锁定，禁止物理删除，可改名、排序或隐藏">🔒 核心</span>
+                  <span v-if="f.is_ref || String(f.key).startsWith('ref:')" class="ref-pill" title="实时引用自主资产台账，随主资产同步变更">实时引用</span>
+                  <span v-else-if="f.locked && f.lock_role === 'anchor'" class="lock-pill anchor" title="跨表双键锚定核心字段（固资号 / SN），禁止物理删除">🔒 锚点</span>
+                  <span v-else-if="f.locked" class="lock-pill" title="流转引擎字段（状态 / 领用人 / 部门），禁止物理删除">🔒 流程引擎</span>
                 </div>
                 <div class="field-meta mono truncate">{{ typeLabel(f.field_type || f.type) }} · {{ f.key }}</div>
+                <div v-if="Array.isArray(f.categories) && f.categories.length" class="field-cat-row">
+                  <span class="cat-chip">仅: {{ f.categories.join(' · ') }}</span>
+                </div>
               </div>
               <div class="field-right">
                 <div class="field-hover-ops">
                   <button type="button" class="mini-op" title="上移" @click="moveField(f.key, -1)">↑</button>
                   <button type="button" class="mini-op" title="下移" @click="moveField(f.key, 1)">↓</button>
-                  <button type="button" class="mini-op" title="编辑标签" @click="editFieldLabel(f)">改</button>
+                  <button type="button" class="mini-op" title="编辑配置" @click="editFieldLabel(f)">改</button>
                   <button v-if="!f.locked && f.key !== 'asset_tag'" type="button" class="mini-op danger" title="删除字段" @click="removeField(f)">删</button>
                 </div>
                 <button
@@ -166,16 +172,30 @@
     </n-modal>
 
     <!-- Add Custom Field Modal -->
-    <n-modal v-model:show="showFieldModal" preset="card" :title="`添加字段到「${fieldForm.group}」`" style="max-width: 480px">
-      <n-form label-placement="left" label-width="86">
+    <n-modal v-model:show="showFieldModal" preset="card" :title="`添加字段到「${fieldForm.group}」`" style="max-width: 500px">
+      <n-form label-placement="left" label-width="92">
         <n-form-item label="字段名称">
-          <n-input v-model:value="fieldForm.label" placeholder="例如：机柜编号 / 维保到期日" />
+          <n-input v-model:value="fieldForm.label" placeholder="例如：主机名 / 机柜编号 / 维保到期日" />
         </n-form-item>
         <n-form-item label="字段类型">
           <n-select v-model:value="fieldForm.field_type" :options="fieldTypeOptions" />
         </n-form-item>
         <n-form-item v-if="fieldForm.field_type === 'select'" label="下拉选项">
           <n-input v-model:value="fieldForm.optionsText" placeholder="用逗号分隔，如：是,否 或 正常,异常" />
+        </n-form-item>
+        <n-form-item v-if="activeScope === 'asset'" label="适用设备分类">
+          <div style="width: 100%; display: flex; flex-direction: column; gap: 4px">
+            <n-select
+              v-model:value="fieldForm.categories"
+              multiple
+              filterable
+              tag
+              clearable
+              :options="assetCategoryOptions"
+              placeholder="留空 = 全部设备通用；指定后仅对应分类入库时显示"
+            />
+            <div class="dict-hint">借鉴 Shelf.nu：如为主机名/MAC 勾选「笔记本、台式机、服务器」，登记显示器时表单自动保持清爽</div>
+          </div>
         </n-form-item>
       </n-form>
       <template #footer>
@@ -185,6 +205,7 @@
         </n-space>
       </template>
     </n-modal>
+
     <!-- Edit Field & Dropdown Dictionary Modal -->
     <n-modal v-model:show="showEditFieldModal" preset="card" :title="`配置字段「${editFieldForm.label || editFieldForm.key}」`" style="max-width: 520px">
       <n-form label-placement="left" label-width="92">
@@ -194,10 +215,10 @@
         <n-form-item label="所属分组">
           <n-input v-model:value="editFieldForm.group" placeholder="例如：基础信息 / 归属与位置" />
         </n-form-item>
-        <n-form-item label="输入方式">
+        <n-form-item v-if="!editFieldForm.isRef" label="输入方式">
           <n-select v-model:value="editFieldForm.field_type" :options="fieldTypeOptions" />
         </n-form-item>
-        <n-form-item v-if="editFieldForm.field_type === 'select'" label="下拉选项字典">
+        <n-form-item v-if="!editFieldForm.isRef && editFieldForm.field_type === 'select'" label="下拉选项字典">
           <div style="width: 100%; display: flex; flex-direction: column; gap: 6px">
             <n-input
               v-model:value="editFieldForm.optionsText"
@@ -208,11 +229,60 @@
             <div class="dict-hint">新增资产或行内编辑时可直接下拉选择，也支持临时手输新值</div>
           </div>
         </n-form-item>
+        <n-form-item v-if="activeScope === 'asset' && !editFieldForm.locked && editFieldForm.key !== 'category'" label="适用设备分类">
+          <div style="width: 100%; display: flex; flex-direction: column; gap: 4px">
+            <n-select
+              v-model:value="editFieldForm.categories"
+              multiple
+              filterable
+              tag
+              clearable
+              :options="assetCategoryOptions"
+              placeholder="留空 = 全部设备通用；指定后仅对应分类入库时显示"
+            />
+            <div class="dict-hint">仅对新增入库表单按分类动态显示生效，不影响表格历史数据</div>
+          </div>
+        </n-form-item>
       </n-form>
       <template #footer>
         <n-space justify="end">
           <n-button @click="showEditFieldModal = false">取消</n-button>
           <n-button type="primary" :loading="saving" @click="submitEditField">保存并生效</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
+    <!-- Live VLOOKUP Reference Columns Picker Modal -->
+    <n-modal v-model:show="showRefModal" preset="card" :title="`为「${currentModuleName}」挂载主资产实时引用列 (VLOOKUP)`" style="max-width: 560px">
+      <div class="ref-modal-tip">
+        勾选要从<strong>资产台账</strong>实时同步显示的列（含自定义字段）。子台账无需重复录入，只要固资号或 SN 码锚定成功，主资产一改这里自动秒级同步，导出 Excel 也会自动带出。
+      </div>
+      <div v-if="!masterAssetFields.length" class="empty-hint">正在加载主资产字段...</div>
+      <div v-else class="ref-pick-grid">
+        <label
+          v-for="mf in masterAssetFields"
+          :key="mf.key"
+          class="ref-pick-item"
+          :class="{ checked: selectedRefKeys.includes(mf.key) }"
+        >
+          <input
+            type="checkbox"
+            :checked="selectedRefKeys.includes(mf.key)"
+            @change="toggleRefKey(mf.key)"
+          />
+          <div class="ref-pick-info">
+            <span class="ref-pick-lbl">{{ mf.label }}</span>
+            <span class="ref-pick-meta mono">{{ mf.group }} · {{ mf.key }}</span>
+          </div>
+        </label>
+      </div>
+      <template #footer>
+        <n-space justify="space-between" align="center" style="width: 100%">
+          <span class="dict-hint mono">已选 {{ selectedRefKeys.length }} 个实时引用列</span>
+          <n-space>
+            <n-button @click="showRefModal = false">取消</n-button>
+            <n-button type="primary" :loading="saving" @click="applyRefColumns">保存引用列</n-button>
+          </n-space>
         </n-space>
       </template>
     </n-modal>
@@ -245,11 +315,26 @@ const editingMod = ref<LedgerModule | null>(null)
 const modForm = reactive({ name: '', module_key: '', description: '', color: '#38bdf8' })
 
 const showFieldModal = ref(false)
-const fieldForm = reactive({ label: '', field_type: 'text', optionsText: '', group: '基础信息' })
+const fieldForm = reactive({ label: '', field_type: 'text', optionsText: '', group: '基础信息', categories: [] as string[] })
 
 const showEditFieldModal = ref(false)
 const editFieldTarget = ref<any>(null)
-const editFieldForm = reactive({ key: '', label: '', group: '基础信息', field_type: 'text', optionsText: '' })
+const editFieldForm = reactive({
+  key: '', label: '', group: '基础信息', field_type: 'text', optionsText: '',
+  categories: [] as string[], locked: false, isRef: false,
+})
+
+const showRefModal = ref(false)
+const masterAssetFields = ref<any[]>([])
+const selectedRefKeys = ref<string[]>([])
+
+const assetCategoryOptions = computed(() => {
+  const catItem = layoutItems.value.find((x) => x.key === 'category')
+  const raw: string[] = Array.isArray(catItem?.options) && catItem.options.length
+    ? catItem.options
+    : ['笔记本', '台式机', '显示器', '外设', '网络设备', '服务器', '其他']
+  return raw.map((c) => ({ label: c, value: c }))
+})
 
 const fieldTypeOptions = [
   { label: '单行文本 (text)', value: 'text' },
@@ -295,7 +380,7 @@ function onSpotMove(e: PointerEvent) {
 }
 
 function typeLabel(t?: string) {
-  const m: Record<string, string> = { text: '文本', number: '数字', date: '日期', select: '下拉', textarea: '多行', boolean: '开关' }
+  const m: Record<string, string> = { text: '文本', number: '数字', date: '日期', select: '下拉', textarea: '多行', boolean: '开关', ref: '实时引用' }
   return m[t || 'text'] || t || '文本'
 }
 
@@ -342,6 +427,9 @@ function editFieldLabel(f: any) {
   editFieldForm.group = f.group || '基础信息'
   editFieldForm.field_type = f.field_type || f.type || 'text'
   editFieldForm.optionsText = Array.isArray(f.options) ? f.options.join('\n') : ''
+  editFieldForm.categories = Array.isArray(f.categories) ? [...f.categories] : []
+  editFieldForm.locked = !!f.locked
+  editFieldForm.isRef = !!(f.is_ref || String(f.key).startsWith('ref:'))
   showEditFieldModal.value = true
 }
 
@@ -352,23 +440,79 @@ async function submitEditField() {
   if (!nextLabel) return msg.warning('显示名称不能为空')
   f.label = nextLabel
   f.group = editFieldForm.group.trim() || '基础信息'
-  f.field_type = editFieldForm.field_type || 'text'
-  if (f.field_type === 'select') {
-    const seen = new Set<string>()
-    f.options = editFieldForm.optionsText
-      .split(/[\n,，、;；]+/)
-      .map((s) => s.trim())
-      .filter((s) => {
-        if (!s || seen.has(s)) return false
-        seen.add(s)
-        return true
-      })
-  } else {
-    f.options = []
+  if (!editFieldForm.isRef) {
+    f.field_type = editFieldForm.field_type || 'text'
+    if (f.field_type === 'select') {
+      const seen = new Set<string>()
+      f.options = editFieldForm.optionsText
+        .split(/[\n,，、;；]+/)
+        .map((s) => s.trim())
+        .filter((s) => {
+          if (!s || seen.has(s)) return false
+          seen.add(s)
+          return true
+        })
+    } else {
+      f.options = []
+    }
+    if (activeScope.value === 'asset' && !f.locked && f.key !== 'category') {
+      f.categories = [...editFieldForm.categories]
+    }
   }
   dirty.value = true
   showEditFieldModal.value = false
   await saveLayout()
+}
+
+async function openRefModal() {
+  showRefModal.value = true
+  selectedRefKeys.value = layoutItems.value
+    .filter((x) => x.is_ref || String(x.key).startsWith('ref:'))
+    .map((x) => x.ref_key || String(x.key).replace(/^ref:/, ''))
+  try {
+    const lay = await api('/api/layouts/asset')
+    masterAssetFields.value = (Array.isArray(lay) ? lay : []).filter((x: any) => x.key !== 'asset_tag')
+  } catch (e: any) {
+    msg.error(e.message)
+  }
+}
+
+function toggleRefKey(k: string) {
+  const idx = selectedRefKeys.value.indexOf(k)
+  if (idx >= 0) selectedRefKeys.value.splice(idx, 1)
+  else selectedRefKeys.value.push(k)
+}
+
+async function applyRefColumns() {
+  const keepNonRef = layoutItems.value.filter((x) => !(x.is_ref || String(x.key).startsWith('ref:')))
+  const existingRefMap = new Map<string, any>()
+  for (const x of layoutItems.value) {
+    if (x.is_ref || String(x.key).startsWith('ref:')) {
+      existingRefMap.set(x.ref_key || String(x.key).replace(/^ref:/, ''), x)
+    }
+  }
+  const masterMap = new Map<string, any>()
+  for (const m of masterAssetFields.value) masterMap.set(m.key, m)
+
+  const newRefs = selectedRefKeys.value.map((rk) => {
+    if (existingRefMap.has(rk)) return existingRefMap.get(rk)
+    const mf = masterMap.get(rk)
+    return {
+      key: `ref:${rk}`,
+      ref_key: rk,
+      is_ref: true,
+      label: mf ? `${mf.label}` : rk,
+      group: '主资产实时引用',
+      visible: true,
+      locked: false,
+      field_type: 'ref',
+    }
+  })
+
+  layoutItems.value = [...keepNonRef, ...newRefs]
+  showRefModal.value = false
+  await saveLayout()
+  await loadScope()
 }
 
 function addGroup() {
@@ -430,7 +574,7 @@ function resetLayout() {
 }
 
 function openAddField(groupName: string) {
-  Object.assign(fieldForm, { label: '', field_type: 'text', optionsText: '', group: groupName })
+  Object.assign(fieldForm, { label: '', field_type: 'text', optionsText: '', group: groupName, categories: [] })
   showFieldModal.value = true
 }
 
@@ -445,6 +589,7 @@ async function submitAddField() {
       label: fieldForm.label.trim(),
       field_type: fieldForm.field_type,
       options,
+      categories: activeScope.value === 'asset' ? [...fieldForm.categories] : [],
     })
     // Place newly created field in target group
     await loadScope()
@@ -453,6 +598,7 @@ async function submitAddField() {
     )
     if (added) {
       added.group = fieldForm.group
+      if (activeScope.value === 'asset') added.categories = [...fieldForm.categories]
       await jsonPost(`/api/layouts/${activeScope.value}`, { items: layoutItems.value })
     }
     showFieldModal.value = false
@@ -464,6 +610,12 @@ async function submitAddField() {
 }
 
 async function removeField(f: any) {
+  if (f.is_ref || String(f.key).startsWith('ref:')) {
+    layoutItems.value = layoutItems.value.filter((x) => x.key !== f.key)
+    await saveLayout()
+    msg.success(`已移除主资产引用列「${f.label}」`)
+    return
+  }
   try {
     const usage = await api(`/api/fields/check-usage?scope=${encodeURIComponent(activeScope.value)}&key=${encodeURIComponent(f.key)}`)
     if (usage.count > 0) {
@@ -754,6 +906,84 @@ onMounted(async () => {
   color: var(--text-2);
   background: var(--bg-subtle);
   flex-shrink: 0;
+}
+.lock-pill.anchor {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 700;
+}
+.ref-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 6px;
+  line-height: 17px;
+  border-radius: 2px;
+  border: 1px solid var(--info);
+  color: var(--info);
+  background: var(--panel);
+  flex-shrink: 0;
+}
+.field-card.refCard {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--info) 45%, var(--border));
+}
+.field-cat-row {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cat-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-2);
+}
+.ref-modal-tip {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  margin-bottom: 14px;
+}
+.ref-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.ref-pick-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+}
+.ref-pick-item.checked {
+  border-color: var(--info);
+  background: var(--panel);
+  box-shadow: inset 3px 0 0 var(--info);
+}
+.ref-pick-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ref-pick-lbl {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ref-pick-meta {
+  font-size: 10.5px;
+  color: var(--muted);
 }
 .dict-hint {
   font-size: 11.5px;
