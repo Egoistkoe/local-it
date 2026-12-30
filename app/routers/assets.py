@@ -27,6 +27,7 @@ from app.schemas import *
 from app.services import (
     ASSET_LABELS, GMP_LABELS, _attach_custom_fields, _brand_response, _count_field_usage,
     _default_layout_items, _get_cf_defs, _get_module, _merged_labels, _module_table, _require_module,
+    active_asset_columns, resolve_master_asset,
 )
 
 router = APIRouter()
@@ -38,6 +39,51 @@ async def stats(_: Dict[str, Any] = Depends(get_current_user)):
     return data
 
 
+@router.get("/api/assets/lookup")
+async def lookup_asset(
+    asset_tag: str = Query(default=""),
+    serial_number: str = Query(default=""),
+    q: str = Query(default=""),
+    _: Dict[str, Any] = Depends(get_current_user),
+):
+    matched = resolve_master_asset(asset_tag=asset_tag, serial_number=serial_number, q=q)
+    return {"found": bool(matched), "asset": matched}
+
+
+@router.get("/api/assets/model-presets")
+async def asset_model_presets(_: Dict[str, Any] = Depends(get_current_user)):
+    """Return distinct recent model/brand/category profiles for 1-click clone entry."""
+    cols = set(existing_columns("assets"))
+    rows = query_all("SELECT * FROM assets ORDER BY id DESC LIMIT 200")
+    seen = set()
+    presets: List[Dict[str, Any]] = []
+    for r in rows:
+        _attach_custom_fields(r)
+        model = str(r.get("model") or "").strip() if "model" in cols else ""
+        name = str(r.get("name") or "").strip() if "name" in cols else ""
+        brand = str(r.get("brand") or "").strip() if "brand" in cols else ""
+        category = str(r.get("category") or "").strip() if "category" in cols else ""
+        key_tuple = (category.lower(), brand.lower(), (model or name).lower())
+        if not any(key_tuple) or key_tuple in seen:
+            continue
+        seen.add(key_tuple)
+        preset: Dict[str, Any] = {
+            "label": " · ".join([x for x in [brand, model or name, category] if x]) or r.get("asset_tag", ""),
+            "sample_tag": r.get("asset_tag", ""),
+            "custom_fields": r.get("custom_fields") or {},
+        }
+        for col in ("name", "category", "brand", "model", "department", "location", "purchase_date", "purchase_cost", "warranty_months", "specs", "notes"):
+            if col in cols:
+                v = r.get(col)
+                if col == "purchase_date" and v is not None:
+                    v = str(v)[:10]
+                preset[col] = v if v is not None else ""
+        presets.append(preset)
+        if len(presets) >= 40:
+            break
+    return presets
+
+
 @router.get("/api/assets")
 async def list_assets(
     q: str = Query(default=""),
@@ -47,16 +93,19 @@ async def list_assets(
     page_size: int = Query(default=20, ge=5, le=200),
     _: Dict[str, Any] = Depends(get_current_user),
 ):
+    cols = set(existing_columns("assets"))
     conds: List[str] = []
     params: List[Any] = []
     if q.strip():
         like = f"%{q.strip()}%"
-        conds.append("(asset_tag LIKE %s OR serial_number LIKE %s OR name LIKE %s OR model LIKE %s OR employee_name LIKE %s OR department LIKE %s OR location LIKE %s)")
-        params.extend([like] * 7)
-    if status.strip():
+        search_cols = [c for c in ("asset_tag", "serial_number", "name", "brand", "model", "employee_name", "department", "location", "specs", "custom_fields_json") if c in cols]
+        if search_cols:
+            conds.append("(" + " OR ".join(f"{quote_ident(c)} LIKE %s" for c in search_cols) + ")")
+            params.extend([like] * len(search_cols))
+    if status.strip() and "status" in cols:
         conds.append("status=%s")
         params.append(status.strip())
-    if category.strip():
+    if category.strip() and "category" in cols:
         conds.append("category=%s")
         params.append(category.strip())
     where = ("WHERE " + " AND ".join(conds)) if conds else ""
@@ -72,6 +121,27 @@ async def list_assets(
     return {"total": total, "page": page, "page_size": page_size, "items": rows}
 
 
+def _asset_column_values(body: AssetBody, tag: str) -> Dict[str, Any]:
+    p_date = body.purchase_date.strip()[:10] if body.purchase_date else None
+    return {
+        "asset_tag": tag,
+        "serial_number": body.serial_number.strip(),
+        "name": body.name.strip() or body.model.strip() or tag,
+        "category": body.category.strip(),
+        "brand": body.brand.strip(),
+        "model": body.model.strip(),
+        "status": body.status.strip() or "在库",
+        "employee_name": body.employee_name.strip(),
+        "department": body.department.strip(),
+        "location": body.location.strip(),
+        "purchase_date": p_date or None,
+        "purchase_cost": body.purchase_cost,
+        "warranty_months": body.warranty_months,
+        "specs": body.specs.strip(),
+        "notes": body.notes.strip(),
+    }
+
+
 @router.post("/api/assets")
 async def create_asset(body: AssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
     tag = body.asset_tag.strip()
@@ -79,15 +149,14 @@ async def create_asset(body: AssetBody, user: Dict[str, Any] = Depends(require_r
         raise HTTPException(status_code=400, detail="固资号不能为空")
     if query_one("SELECT id FROM assets WHERE asset_tag=%s", (tag,)):
         raise HTTPException(status_code=400, detail=f"固资号 {tag} 已存在")
-    p_date = body.purchase_date.strip()[:10] if body.purchase_date else None
     cf_json = json.dumps(body.custom_fields or {}, ensure_ascii=False)
-    aid = execute(
-        """
-        INSERT INTO assets (asset_tag, serial_number, name, category, brand, model, status, employee_name, department, location, purchase_date, purchase_cost, warranty_months, specs, notes, custom_fields_json, updated_by)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """,
-        (tag, body.serial_number.strip(), body.name.strip() or body.model.strip() or tag, body.category.strip(), body.brand.strip(), body.model.strip(), body.status.strip(), body.employee_name.strip(), body.department.strip(), body.location.strip(), p_date or None, body.purchase_cost, body.warranty_months, body.specs.strip(), body.notes.strip(), cf_json, user["username"]),
-    )
+    active_cols = active_asset_columns()
+    val_map = _asset_column_values(body, tag)
+    insert_cols = active_cols + ["custom_fields_json", "updated_by"]
+    insert_vals = [val_map[c] for c in active_cols] + [cf_json, user["username"]]
+    col_sql = ", ".join(quote_ident(c) for c in insert_cols)
+    ph_sql = ", ".join(["%s"] * len(insert_cols))
+    aid = execute(f"INSERT INTO assets ({col_sql}) VALUES ({ph_sql})", tuple(insert_vals))
     write_log(aid, tag, "入库", user["username"], body.employee_name.strip(), after_obj=body.model_dump(), scope="asset")
     return _attach_custom_fields(query_one("SELECT * FROM assets WHERE id=%s", (aid,)))
 
@@ -101,18 +170,13 @@ async def update_asset(asset_id: int, body: AssetBody, user: Dict[str, Any] = De
     dup = query_one("SELECT id FROM assets WHERE asset_tag=%s AND id<>%s", (tag, asset_id))
     if dup:
         raise HTTPException(status_code=400, detail=f"固资号 {tag} 已被其他资产使用")
-    p_date = body.purchase_date.strip()[:10] if body.purchase_date else None
     cf_json = json.dumps(body.custom_fields or {}, ensure_ascii=False)
-    execute(
-        """
-        UPDATE assets SET
-            asset_tag=%s, serial_number=%s, name=%s, category=%s, brand=%s, model=%s,
-            status=%s, employee_name=%s, department=%s, location=%s,
-            purchase_date=%s, purchase_cost=%s, warranty_months=%s, specs=%s, notes=%s, custom_fields_json=%s, updated_by=%s
-        WHERE id=%s
-        """,
-        (tag, body.serial_number.strip(), body.name.strip() or body.model.strip() or tag, body.category.strip(), body.brand.strip(), body.model.strip(), body.status.strip(), body.employee_name.strip(), body.department.strip(), body.location.strip(), p_date or None, body.purchase_cost, body.warranty_months, body.specs.strip(), body.notes.strip(), cf_json, user["username"], asset_id),
-    )
+    active_cols = active_asset_columns()
+    val_map = _asset_column_values(body, tag)
+    set_cols = active_cols + ["custom_fields_json", "updated_by"]
+    set_sql = ", ".join(f"{quote_ident(c)}=%s" for c in set_cols)
+    set_vals = [val_map[c] for c in active_cols] + [cf_json, user["username"], asset_id]
+    execute(f"UPDATE assets SET {set_sql} WHERE id=%s", tuple(set_vals))
     after = body.model_dump()
     changes = compute_diff(old, after, _merged_labels("asset"))
     write_log(asset_id, tag, "编辑", user["username"], body.employee_name.strip(), before_obj=old, after_obj=after, scope="asset", changes=changes)
@@ -166,12 +230,19 @@ async def checkin_asset(asset_id: int, body: CheckinBody, user: Dict[str, Any] =
     row = query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
     if not row:
         raise HTTPException(status_code=404, detail="资产不存在")
-    loc = body.location.strip() or row.get("location", "")
+    cols = set(existing_columns("assets"))
     status = body.status.strip() or "在库"
-    execute(
-        "UPDATE assets SET status=%s, employee_id=NULL, employee_name='', location=%s, last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
-        (status, loc, user["username"], asset_id),
-    )
+    if "location" in cols:
+        loc = body.location.strip() or row.get("location", "")
+        execute(
+            "UPDATE assets SET status=%s, employee_id=NULL, employee_name='', location=%s, last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
+            (status, loc, user["username"], asset_id),
+        )
+    else:
+        execute(
+            "UPDATE assets SET status=%s, employee_id=NULL, employee_name='', last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
+            (status, user["username"], asset_id),
+        )
     # Keep open loan records in sync when returning from asset ledger
     try:
         execute(

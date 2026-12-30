@@ -25,8 +25,10 @@ from app.ldap_auth import authenticate_ldap, sync_ldap_employees, test_ldap_conn
 from app.reports import generate_import_template, generate_report, get_overview_stats, import_assets_file
 from app.schemas import *
 from app.services import (
-    ASSET_CORE_LOCKED_KEYS, ASSET_LABELS, EXCLUDED_AUDIT_KEYS, GMP_LABELS, _attach_asset_anchors, _attach_custom_fields, _brand_response, _count_field_usage,
+    ASSET_ANCHOR_KEYS, ASSET_CORE_LOCKED_KEYS, ASSET_ENGINE_KEYS, ASSET_LABELS, EXCLUDED_AUDIT_KEYS, GMP_LABELS,
+    _attach_asset_anchors, _attach_custom_fields, _brand_response, _count_field_usage,
     _default_layout_items, _get_cf_defs, _get_module, _merged_labels, _module_table, _require_module,
+    resolve_ref_value,
 )
 
 router = APIRouter()
@@ -53,11 +55,16 @@ async def api_create_custom_field(body: CustomFieldBody, _: Dict[str, Any] = Dep
     if query_one("SELECT id FROM custom_field_defs WHERE scope=%s AND field_key=%s", (scope, raw_key)):
         raise HTTPException(status_code=400, detail=f"字段标识 {raw_key} 已存在")
     opts_json = json.dumps([o.strip() for o in body.options if o.strip()], ensure_ascii=False)
+    cats_list = [c.strip() for c in (body.categories or []) if c.strip()]
+    cats_json = json.dumps(cats_list, ensure_ascii=False)
     cid = execute(
-        "INSERT INTO custom_field_defs (scope, field_key, label, field_type, options_json) VALUES (%s, %s, %s, %s, %s)",
-        (scope, raw_key, label, body.field_type.strip() or "text", opts_json),
+        "INSERT INTO custom_field_defs (scope, field_key, label, field_type, options_json, categories_json) VALUES (%s, %s, %s, %s, %s, %s)",
+        (scope, raw_key, label, body.field_type.strip() or "text", opts_json, cats_json),
     )
-    return {"id": cid, "scope": scope, "field_key": raw_key, "label": label, "field_type": body.field_type, "options": json.loads(opts_json)}
+    return {
+        "id": cid, "scope": scope, "field_key": raw_key, "label": label,
+        "field_type": body.field_type, "options": json.loads(opts_json), "categories": cats_list,
+    }
 
 
 @router.get("/api/fields/check-usage")
@@ -100,7 +107,8 @@ async def api_drop_default_field(body: DropFieldBody, user: Dict[str, Any] = Dep
         raise HTTPException(status_code=400, detail=f"系统核心字段「{key}」不允许物理删除")
     if scope == "asset" and key in ASSET_CORE_LOCKED_KEYS:
         lbl = ASSET_LABELS.get(key, key)
-        raise HTTPException(status_code=400, detail=f"资产核心联动字段「{lbl}」与维修、借用、回收及统计强绑定，不允许删除；如需收起请在配置中点击「隐藏」")
+        role_desc = "跨表锚定核心键（固资号 / SN）" if key in ASSET_ANCHOR_KEYS else "流转引擎核心键（状态 / 领用人 / 部门）"
+        raise HTTPException(status_code=400, detail=f"「{lbl}」属于{role_desc}，禁止删除；其余描述字段均可自由增删")
     table = _module_table(scope)
     if scope not in ("asset", "gmp"):
         raise HTTPException(status_code=400, detail="自定义台账请直接删除对应自定义字段")
@@ -139,25 +147,50 @@ async def api_reorder_custom_fields(body: CustomFieldReorderBody, _: Dict[str, A
 
 @router.get("/api/layouts/{scope}")
 async def api_get_layout(scope: str, _: Dict[str, Any] = Depends(get_current_user)):
-    _require_module(scope.strip())
-    defaults = _default_layout_items(scope.strip())
+    scope_clean = scope.strip()
+    _require_module(scope_clean)
+    defaults = _default_layout_items(scope_clean)
     default_map = {item["key"]: item for item in defaults}
-    saved = load_layouts().get(scope.strip()) or []
+    saved = load_layouts().get(scope_clean) or []
     result: List[Dict[str, Any]] = []
     seen = set()
     deleted_keys = set()
     for s in saved:
-        k = s.get("key")
+        k = str(s.get("key") or "").strip()
         if not k or k in EXCLUDED_AUDIT_KEYS:
             continue
         if s.get("deleted"):
-            if not (scope.strip() == "asset" and k in ASSET_CORE_LOCKED_KEYS):
+            if not (scope_clean == "asset" and k in ASSET_CORE_LOCKED_KEYS):
                 deleted_keys.add(k)
                 continue
+        # Live VLOOKUP reference columns to master asset table (for non-asset sub-ledgers)
+        if k.startswith("ref:") and scope_clean != "asset":
+            if k in seen:
+                continue
+            ref_key = str(s.get("ref_key") or k[4:]).strip()
+            if not ref_key:
+                continue
+            result.append({
+                "key": k,
+                "ref_key": ref_key,
+                "label": str(s.get("label") or ref_key).strip(),
+                "group": str(s.get("group") or "主资产实时引用").strip(),
+                "is_custom": False,
+                "is_ref": True,
+                "visible": bool(s.get("visible", True)),
+                "locked": False,
+                "lock_role": "",
+                "field_type": "ref",
+                "options": [],
+                "categories": [],
+            })
+            seen.add(k)
+            continue
         if k in default_map and k not in seen:
             item = dict(default_map[k])
-            if scope.strip() == "asset" and k in ASSET_CORE_LOCKED_KEYS:
-                item["locked"] = True
+            if scope_clean == "asset":
+                item["locked"] = k in ASSET_CORE_LOCKED_KEYS
+                item["lock_role"] = "anchor" if k in ASSET_ANCHOR_KEYS else ("engine" if k in ASSET_ENGINE_KEYS else "")
             item["visible"] = bool(s.get("visible", True))
             if s.get("label"):
                 item["label"] = str(s["label"]).strip()
@@ -167,6 +200,8 @@ async def api_get_layout(scope: str, _: Dict[str, Any] = Depends(get_current_use
                 item["field_type"] = str(s["field_type"]).strip()
             if isinstance(s.get("options"), list):
                 item["options"] = [str(o).strip() for o in s["options"] if str(o).strip()]
+            if isinstance(s.get("categories"), list):
+                item["categories"] = [str(c).strip() for c in s["categories"] if str(c).strip()]
             if "kpi_pin" in s:
                 item["kpi_pin"] = bool(s.get("kpi_pin"))
             if "kpi_match" in s:
@@ -192,6 +227,20 @@ async def api_save_layout(scope: str, body: LayoutSaveBody, _: Dict[str, Any] = 
         k = str(it.get("key") or "").strip()
         if not k or k in EXCLUDED_AUDIT_KEYS:
             continue
+        if k.startswith("ref:") and scope != "asset":
+            ref_key = str(it.get("ref_key") or k[4:]).strip()
+            if not ref_key or it.get("deleted"):
+                continue
+            cleaned.append({
+                "key": k,
+                "ref_key": ref_key,
+                "is_ref": True,
+                "label": str(it.get("label") or ref_key).strip(),
+                "group": str(it.get("group") or "主资产实时引用").strip(),
+                "visible": bool(it.get("visible", True)),
+                "field_type": "ref",
+            })
+            continue
         entry: Dict[str, Any] = {
             "key": k,
             "visible": bool(it.get("visible", True)),
@@ -199,7 +248,7 @@ async def api_save_layout(scope: str, body: LayoutSaveBody, _: Dict[str, Any] = 
         if it.get("deleted"):
             if scope == "asset" and k in ASSET_CORE_LOCKED_KEYS:
                 lbl = ASSET_LABELS.get(k, k)
-                raise HTTPException(status_code=400, detail=f"资产核心联动字段「{lbl}」不允许删除，请改用「隐藏」")
+                raise HTTPException(status_code=400, detail=f"资产核心骨架字段「{lbl}」不允许删除，请改用「隐藏」")
             usage = _count_field_usage(scope, k)
             if usage["count"] > 0:
                 sample = "、".join(usage["sample_tags"])
@@ -217,6 +266,17 @@ async def api_save_layout(scope: str, body: LayoutSaveBody, _: Dict[str, Any] = 
             entry["field_type"] = str(it["field_type"]).strip()
         if isinstance(it.get("options"), list):
             entry["options"] = [str(o).strip() for o in it["options"] if str(o).strip()]
+        if isinstance(it.get("categories"), list):
+            cats = [str(c).strip() for c in it["categories"] if str(c).strip()]
+            entry["categories"] = cats
+            if k.startswith("cf:"):
+                try:
+                    execute(
+                        "UPDATE custom_field_defs SET categories_json=%s WHERE scope=%s AND field_key=%s",
+                        (json.dumps(cats, ensure_ascii=False), scope, k[3:]),
+                    )
+                except Exception:
+                    pass
         if "kpi_pin" in it:
             entry["kpi_pin"] = bool(it.get("kpi_pin"))
         if "kpi_match" in it:
@@ -560,13 +620,17 @@ async def api_export_dyn_ledger(module_key: str, _: Dict[str, Any] = Depends(get
     layout = await api_get_layout(module_key, _)
     vis_cols = [c for c in layout if c.get("visible", True)]
     rows = query_all(f"SELECT * FROM {q_table} ORDER BY id DESC")
-    data = []
     for r in rows:
         _attach_custom_fields(r)
+    _attach_asset_anchors(rows)
+    data = []
+    for r in rows:
         cf = r.get("custom_fields") or {}
         row_out = {}
         for c in vis_cols:
-            if c.get("is_custom"):
+            if c.get("is_ref") or str(c.get("key") or "").startswith("ref:"):
+                row_out[c["label"]] = resolve_ref_value(r.get("linked_asset"), c.get("ref_key") or c["key"])
+            elif c.get("is_custom"):
                 row_out[c["label"]] = cf.get(c["field_key"], "")
             elif c["key"] == "asset_tag":
                 row_out[c["label"]] = r.get("asset_tag", "")
@@ -592,7 +656,7 @@ async def api_dyn_ledger_template(module_key: str, user: Dict[str, Any] = Depend
 
     mod = _require_module(module_key)
     layout = await api_get_layout(module_key, user)
-    vis_cols = [c for c in layout if c.get("visible", True)]
+    vis_cols = [c for c in layout if c.get("visible", True) and not (c.get("is_ref") or str(c.get("key") or "").startswith("ref:"))]
     headers = [c["label"] for c in vis_cols]
     sample = {}
     for c in vis_cols:
