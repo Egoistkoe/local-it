@@ -856,6 +856,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   border-bottom: 1px solid var(--border);
   z-index: var(--z-sticky);
   position: relative;
+  user-select: none;
   container-type: inline-size;
   container-name: topbar;
 }

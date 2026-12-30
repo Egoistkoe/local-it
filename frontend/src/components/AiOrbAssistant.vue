@@ -309,7 +309,7 @@ function onDrawerDragStart(e: PointerEvent) {
 /* Long-press any surrounding blank margin or open canvas area to summon AI */
 function isBlankTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false
-  if (target.closest('button, a, input, textarea, select, [contenteditable], .vxe-table, .n-data-table, .n-modal, .n-dialog, .ai-drawer, .n-menu, .ef-rail, .app-topbar')) {
+  if (target.closest('button, a, input, textarea, select, [contenteditable], .vxe-table, .n-data-table, .n-modal, .n-dialog, .ai-drawer, .n-menu, .ef-rail')) {
     return false
   }
   return true
