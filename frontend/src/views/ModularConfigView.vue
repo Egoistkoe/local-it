@@ -1,0 +1,863 @@
+<template>
+  <div class="mod-page">
+    <!-- 1. Module Pool: Split into Sidebar Top-Level Core vs Business Ledger Sub-Modules -->
+    <section class="surface-card sec-box">
+      <div class="sec-head">
+        <div>
+          <h3 class="sec-title">台账模块池</h3>
+          <p class="sec-desc">点击任意模块卡片切换下方字段与排版编辑区；按侧边栏层级分为「一级核心模块」与「业务台账子模块」</p>
+        </div>
+        <n-button type="primary" size="small" @click="openModModal()">+ 新增业务台账</n-button>
+      </div>
+
+      <!-- Tier 1: Top-level Sidebar Core Module -->
+      <div v-if="coreModules.length" class="tier-block">
+        <div class="tier-head">
+          <span class="tier-num mono">01</span>
+          <span class="tier-title">侧边栏一级核心模块</span>
+          <span class="tier-sub">独立一级导航 · 核心联动字段锁定防删，可改名与自由扩展字段</span>
+        </div>
+        <div class="mod-grid">
+          <div
+            v-for="m in coreModules"
+            :key="m.module_key"
+            class="mod-card core-card spot-card"
+            :class="{ active: activeScope === m.module_key }"
+            @pointermove="onSpotMove"
+            @click="selectScope(m.module_key)"
+          >
+            <div class="mod-card-top">
+              <span class="mod-dot" :style="{ background: m.color || '#fffa00' }" />
+              <span class="mod-name truncate">{{ m.name }}</span>
+              <span class="mod-core-tag">一级核心</span>
+              <span v-if="activeScope === m.module_key" class="mod-editing-tag">编辑中</span>
+            </div>
+            <div class="mod-desc truncate">{{ m.description || m.module_key }}</div>
+            <div class="mod-actions" @click.stop>
+              <n-button size="tiny" quaternary @click="openModModal(m)">编辑名称</n-button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tier 2: Sub-modules under 业务台账 -->
+      <div class="tier-block">
+        <div class="tier-head">
+          <span class="tier-num mono">02</span>
+          <span class="tier-title">「业务台账」下属子模块</span>
+          <span class="tier-sub">挂载于侧边栏「业务台账」分类下 · 均支持固资号 / SN 双键弱锚定主资产</span>
+        </div>
+        <div class="mod-grid">
+          <div
+            v-for="m in subLedgerModules"
+            :key="m.module_key"
+            class="mod-card spot-card"
+            :class="{ active: activeScope === m.module_key }"
+            @pointermove="onSpotMove"
+            @click="selectScope(m.module_key)"
+          >
+            <div class="mod-card-top">
+              <span class="mod-dot" :style="{ background: m.color || '#38bdf8' }" />
+              <span class="mod-name truncate">{{ m.name }}</span>
+              <span class="mod-sub-tag">子模块</span>
+              <span v-if="activeScope === m.module_key" class="mod-editing-tag">编辑中</span>
+            </div>
+            <div class="mod-desc truncate">{{ m.description || m.module_key }}</div>
+            <div class="mod-actions" @click.stop>
+              <n-button size="tiny" quaternary @click="openModModal(m)">编辑</n-button>
+              <n-button size="tiny" quaternary type="error" @click="deleteModule(m)">删除</n-button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Field Groups & Layout Editor -->
+    <section class="surface-card sec-box">
+      <div class="sec-head">
+        <div class="sec-head-left">
+          <div>
+            <h3 class="sec-title">
+              字段与分组排版
+              <span class="scope-pill mono">{{ currentModuleName }}</span>
+              <span v-if="dirty" class="dirty-pill">未保存变更</span>
+            </h3>
+            <p class="sec-desc">按分组管理字段顺序、表格列显示与新增自定义字段；空字段删除后会同步物理清理数据库列</p>
+          </div>
+        </div>
+        <div class="sec-tools">
+          <n-input v-model:value="filterQ" size="small" clearable placeholder="搜索字段名 / key..." style="width: 200px" />
+          <n-button size="small" secondary @click="addGroup">+ 新增分组</n-button>
+          <n-button size="small" secondary @click="resetLayout">恢复默认</n-button>
+          <n-button size="small" type="primary" :loading="saving" @click="saveLayout">保存排版</n-button>
+        </div>
+      </div>
+
+      <n-spin :show="loading">
+        <div v-if="!groupedFields.length" class="empty-hint">暂无字段配置</div>
+
+        <div v-for="(grp, gIdx) in groupedFields" :key="grp.name" class="grp-block">
+          <div class="grp-head">
+            <div class="grp-head-left">
+              <span class="grp-title">{{ grp.name }}</span>
+              <span class="grp-count mono tnum">{{ grp.items.length }} 项</span>
+            </div>
+            <div class="grp-head-actions">
+              <n-button size="tiny" secondary @click="openAddField(grp.name)">+ 添加字段</n-button>
+              <n-button size="tiny" quaternary @click="renameGroup(grp.name)">重命名</n-button>
+              <n-button size="tiny" quaternary :disabled="gIdx === 0" @click="moveGroup(gIdx, -1)">↑</n-button>
+              <n-button size="tiny" quaternary :disabled="gIdx === groupedFields.length - 1" @click="moveGroup(gIdx, 1)">↓</n-button>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div v-for="f in grp.items" :key="f.key" class="field-card" :class="{ hiddenField: f.visible === false }">
+              <div class="field-main">
+                <div class="field-label-row">
+                  <span class="field-label truncate">{{ f.label }}</span>
+                  <span v-if="f.locked" class="lock-pill" title="核心联动字段已锁定，禁止物理删除，可改名、排序或隐藏">🔒 核心</span>
+                </div>
+                <div class="field-meta mono truncate">{{ typeLabel(f.field_type || f.type) }} · {{ f.key }}</div>
+              </div>
+              <div class="field-right">
+                <div class="field-hover-ops">
+                  <button type="button" class="mini-op" title="上移" @click="moveField(f.key, -1)">↑</button>
+                  <button type="button" class="mini-op" title="下移" @click="moveField(f.key, 1)">↓</button>
+                  <button type="button" class="mini-op" title="编辑标签" @click="editFieldLabel(f)">改</button>
+                  <button v-if="!f.locked && f.key !== 'asset_tag'" type="button" class="mini-op danger" title="删除字段" @click="removeField(f)">删</button>
+                </div>
+                <button
+                  type="button"
+                  class="vis-pill"
+                  :class="{ on: f.visible !== false }"
+                  @click="toggleVisible(f)"
+                >
+                  {{ f.visible !== false ? '显示' : '已隐藏' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </n-spin>
+    </section>
+
+    <!-- Create/Edit Business Module Modal -->
+    <n-modal v-model:show="showModModal" preset="card" :title="editingMod ? '编辑业务台账' : '新增业务台账'" style="max-width: 460px">
+      <n-form label-placement="left" label-width="86">
+        <n-form-item label="台账名称">
+          <n-input v-model:value="modForm.name" placeholder="例如：网络设备台账 / 许可证台账" />
+        </n-form-item>
+        <n-form-item v-if="!editingMod" label="英文标识">
+          <n-input v-model:value="modForm.module_key" placeholder="留空自动生成，如 net_devices" />
+        </n-form-item>
+        <n-form-item label="描述说明">
+          <n-input v-model:value="modForm.description" placeholder="简短描述用途" />
+        </n-form-item>
+        <n-form-item label="主题色">
+          <n-input v-model:value="modForm.color" placeholder="#38bdf8" />
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <n-space justify="end">
+          <n-button @click="showModModal = false">取消</n-button>
+          <n-button type="primary" @click="submitMod">保存</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
+    <!-- Add Custom Field Modal -->
+    <n-modal v-model:show="showFieldModal" preset="card" :title="`添加字段到「${fieldForm.group}」`" style="max-width: 480px">
+      <n-form label-placement="left" label-width="86">
+        <n-form-item label="字段名称">
+          <n-input v-model:value="fieldForm.label" placeholder="例如：机柜编号 / 维保到期日" />
+        </n-form-item>
+        <n-form-item label="字段类型">
+          <n-select v-model:value="fieldForm.field_type" :options="fieldTypeOptions" />
+        </n-form-item>
+        <n-form-item v-if="fieldForm.field_type === 'select'" label="下拉选项">
+          <n-input v-model:value="fieldForm.optionsText" placeholder="用逗号分隔，如：是,否 或 正常,异常" />
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <n-space justify="end">
+          <n-button @click="showFieldModal = false">取消</n-button>
+          <n-button type="primary" @click="submitAddField">添加</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+    <!-- Edit Field & Dropdown Dictionary Modal -->
+    <n-modal v-model:show="showEditFieldModal" preset="card" :title="`配置字段「${editFieldForm.label || editFieldForm.key}」`" style="max-width: 520px">
+      <n-form label-placement="left" label-width="92">
+        <n-form-item label="显示名称">
+          <n-input v-model:value="editFieldForm.label" placeholder="输入字段显示名" />
+        </n-form-item>
+        <n-form-item label="所属分组">
+          <n-input v-model:value="editFieldForm.group" placeholder="例如：基础信息 / 归属与位置" />
+        </n-form-item>
+        <n-form-item label="输入方式">
+          <n-select v-model:value="editFieldForm.field_type" :options="fieldTypeOptions" />
+        </n-form-item>
+        <n-form-item v-if="editFieldForm.field_type === 'select'" label="下拉选项字典">
+          <div style="width: 100%; display: flex; flex-direction: column; gap: 6px">
+            <n-input
+              v-model:value="editFieldForm.optionsText"
+              type="textarea"
+              :autosize="{ minRows: 3, maxRows: 6 }"
+              placeholder="每行一个或用逗号分隔，例如：&#10;Lenovo, Dell, HP, Apple, 华为, 华硕"
+            />
+            <div class="dict-hint">新增资产或行内编辑时可直接下拉选择，也支持临时手输新值</div>
+          </div>
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <n-space justify="end">
+          <n-button @click="showEditFieldModal = false">取消</n-button>
+          <n-button type="primary" :loading="saving" @click="submitEditField">保存并生效</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  NButton, NForm, NFormItem, NInput, NModal, NSelect, NSpace, NSpin,
+  useDialog, useMessage,
+} from 'naive-ui'
+import { api, apiDelete, jsonPost, jsonPut, type LedgerModule } from '@/api/client'
+import { useAppStore } from '@/stores/app'
+
+const store = useAppStore()
+const msg = useMessage()
+const dialog = useDialog()
+
+const activeScope = ref('gmp')
+const layoutItems = ref<any[]>([])
+const customFields = ref<any[]>([])
+const loading = ref(false)
+const saving = ref(false)
+const dirty = ref(false)
+const filterQ = ref('')
+
+const showModModal = ref(false)
+const editingMod = ref<LedgerModule | null>(null)
+const modForm = reactive({ name: '', module_key: '', description: '', color: '#38bdf8' })
+
+const showFieldModal = ref(false)
+const fieldForm = reactive({ label: '', field_type: 'text', optionsText: '', group: '基础信息' })
+
+const showEditFieldModal = ref(false)
+const editFieldTarget = ref<any>(null)
+const editFieldForm = reactive({ key: '', label: '', group: '基础信息', field_type: 'text', optionsText: '' })
+
+const fieldTypeOptions = [
+  { label: '单行文本 (text)', value: 'text' },
+  { label: '数字 (number)', value: 'number' },
+  { label: '日期 (date)', value: 'date' },
+  { label: '下拉选择 (select)', value: 'select' },
+  { label: '多行备注 (textarea)', value: 'textarea' },
+]
+
+const businessModules = computed(() => store.modules || [])
+const coreModules = computed(() => (store.modules || []).filter((m) => m.module_key === 'asset'))
+const subLedgerModules = computed(() => (store.modules || []).filter((m) => m.module_key !== 'asset'))
+
+const currentModuleName = computed(() => {
+  const m = businessModules.value.find((x) => x.module_key === activeScope.value)
+  return m ? m.name : activeScope.value
+})
+
+const groupedFields = computed(() => {
+  const q = filterQ.value.trim().toLowerCase()
+  const groups: Array<{ name: string; items: any[] }> = []
+  const map = new Map<string, any[]>()
+  for (const item of layoutItems.value) {
+    if (q && !String(item.label || '').toLowerCase().includes(q) && !String(item.key || '').toLowerCase().includes(q)) {
+      continue
+    }
+    const g = item.group || '默认分组'
+    if (!map.has(g)) {
+      map.set(g, [])
+      groups.push({ name: g, items: map.get(g)! })
+    }
+    map.get(g)!.push(item)
+  }
+  return groups
+})
+
+function onSpotMove(e: PointerEvent) {
+  const el = e.currentTarget as HTMLElement | null
+  if (!el) return
+  const r = el.getBoundingClientRect()
+  el.style.setProperty('--mx', `${e.clientX - r.left}px`)
+  el.style.setProperty('--my', `${e.clientY - r.top}px`)
+}
+
+function typeLabel(t?: string) {
+  const m: Record<string, string> = { text: '文本', number: '数字', date: '日期', select: '下拉', textarea: '多行', boolean: '开关' }
+  return m[t || 'text'] || t || '文本'
+}
+
+async function selectScope(scope: string) {
+  activeScope.value = scope
+  await loadScope()
+}
+
+async function loadScope() {
+  loading.value = true
+  try {
+    const [lay, cfs] = await Promise.all([
+      api(`/api/layouts/${activeScope.value}`),
+      api(`/api/custom-fields?scope=${encodeURIComponent(activeScope.value)}`),
+    ])
+    layoutItems.value = Array.isArray(lay) ? lay : []
+    customFields.value = Array.isArray(cfs) ? cfs : []
+    dirty.value = false
+  } catch (e: any) {
+    msg.error(e.message)
+  } finally {
+    loading.value = false
+  }
+}
+
+function toggleVisible(f: any) {
+  f.visible = f.visible === false ? true : false
+  dirty.value = true
+}
+
+function moveField(key: string, delta: number) {
+  const idx = layoutItems.value.findIndex((x) => x.key === key)
+  const target = idx + delta
+  if (idx < 0 || target < 0 || target >= layoutItems.value.length) return
+  const [item] = layoutItems.value.splice(idx, 1)
+  layoutItems.value.splice(target, 0, item)
+  dirty.value = true
+}
+
+function editFieldLabel(f: any) {
+  editFieldTarget.value = f
+  editFieldForm.key = f.key
+  editFieldForm.label = f.label || f.key
+  editFieldForm.group = f.group || '基础信息'
+  editFieldForm.field_type = f.field_type || f.type || 'text'
+  editFieldForm.optionsText = Array.isArray(f.options) ? f.options.join('\n') : ''
+  showEditFieldModal.value = true
+}
+
+async function submitEditField() {
+  const f = editFieldTarget.value
+  if (!f) return
+  const nextLabel = editFieldForm.label.trim()
+  if (!nextLabel) return msg.warning('显示名称不能为空')
+  f.label = nextLabel
+  f.group = editFieldForm.group.trim() || '基础信息'
+  f.field_type = editFieldForm.field_type || 'text'
+  if (f.field_type === 'select') {
+    const seen = new Set<string>()
+    f.options = editFieldForm.optionsText
+      .split(/[\n,，、;；]+/)
+      .map((s) => s.trim())
+      .filter((s) => {
+        if (!s || seen.has(s)) return false
+        seen.add(s)
+        return true
+      })
+  } else {
+    f.options = []
+  }
+  dirty.value = true
+  showEditFieldModal.value = false
+  await saveLayout()
+}
+
+function addGroup() {
+  const name = window.prompt('请输入新分组名称（例如：网络与安全）：')
+  if (!name?.trim()) return
+  openAddField(name.trim())
+}
+
+function renameGroup(oldName: string) {
+  const next = window.prompt('重命名分组：', oldName)
+  if (!next?.trim() || next.trim() === oldName) return
+  for (const item of layoutItems.value) {
+    if ((item.group || '默认分组') === oldName) item.group = next.trim()
+  }
+  dirty.value = true
+}
+
+function moveGroup(gIdx: number, delta: number) {
+  const names = groupedFields.value.map((g) => g.name)
+  const target = gIdx + delta
+  if (target < 0 || target >= names.length) return
+  const [nm] = names.splice(gIdx, 1)
+  names.splice(target, 0, nm)
+  const reordered: any[] = []
+  for (const n of names) {
+    reordered.push(...layoutItems.value.filter((x) => (x.group || '默认分组') === n))
+  }
+  layoutItems.value = reordered
+  dirty.value = true
+}
+
+async function saveLayout() {
+  saving.value = true
+  try {
+    await jsonPost(`/api/layouts/${activeScope.value}`, { items: layoutItems.value })
+    dirty.value = false
+    msg.success('排版与字段显示配置已保存')
+  } catch (e: any) {
+    msg.error(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+function resetLayout() {
+  dialog.warning({
+    title: '恢复默认排版',
+    content: `确认将「${currentModuleName.value}」的字段顺序与分组恢复为默认设置？`,
+    positiveText: '确认恢复',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await apiDelete(`/api/layouts/${activeScope.value}`)
+        msg.success('已恢复默认排版')
+        await loadScope()
+      } catch (e: any) { msg.error(e.message) }
+    },
+  })
+}
+
+function openAddField(groupName: string) {
+  Object.assign(fieldForm, { label: '', field_type: 'text', optionsText: '', group: groupName })
+  showFieldModal.value = true
+}
+
+async function submitAddField() {
+  if (!fieldForm.label.trim()) return msg.warning('请输入字段名称')
+  const options = fieldForm.field_type === 'select'
+    ? fieldForm.optionsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+    : []
+  try {
+    const created = await jsonPost('/api/custom-fields', {
+      scope: activeScope.value,
+      label: fieldForm.label.trim(),
+      field_type: fieldForm.field_type,
+      options,
+    })
+    // Place newly created field in target group
+    await loadScope()
+    const added = layoutItems.value.find(
+      (x) => x.key === `cf:${created.field_key}` || x.key === created.field_key
+    )
+    if (added) {
+      added.group = fieldForm.group
+      await jsonPost(`/api/layouts/${activeScope.value}`, { items: layoutItems.value })
+    }
+    showFieldModal.value = false
+    msg.success(`字段「${fieldForm.label.trim()}」已添加`)
+    await loadScope()
+  } catch (e: any) {
+    msg.error(e.message)
+  }
+}
+
+async function removeField(f: any) {
+  try {
+    const usage = await api(`/api/fields/check-usage?scope=${encodeURIComponent(activeScope.value)}&key=${encodeURIComponent(f.key)}`)
+    if (usage.count > 0) {
+      msg.warning(`该字段在台账中已有 ${usage.count} 条非空数据，请先清空对应数据再删除字段`)
+      return
+    }
+  } catch (_) {}
+
+  dialog.warning({
+    title: '永久删除字段',
+    content: `确认删除字段「${f.label}」(${f.key})？删除后会同步清理数据库对应列，不可恢复。`,
+    positiveText: '确认删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const cf = customFields.value.find(
+          (c) => c.id === f.cf_id || `cf:${c.field_key}` === f.key || c.field_key === f.key
+        )
+        if (cf) {
+          await apiDelete(`/api/custom-fields/${cf.id}`)
+        } else {
+          await jsonPost('/api/fields/drop', { scope: activeScope.value, key: f.key })
+        }
+        msg.success(`字段「${f.label}」已删除`)
+        await loadScope()
+      } catch (e: any) { msg.error(e.message) }
+    },
+  })
+}
+
+function openModModal(m?: LedgerModule) {
+  editingMod.value = m || null
+  if (m) {
+    Object.assign(modForm, { name: m.name, module_key: m.module_key, description: m.description || '', color: m.color || '#38bdf8' })
+  } else {
+    Object.assign(modForm, { name: '', module_key: '', description: '', color: '#38bdf8' })
+  }
+  showModModal.value = true
+}
+
+async function submitMod() {
+  if (!modForm.name.trim()) return msg.warning('请输入台账名称')
+  try {
+    if (editingMod.value) {
+      await jsonPut(`/api/modules/${editingMod.value.module_key}`, {
+        name: modForm.name.trim(),
+        description: modForm.description.trim(),
+        color: modForm.color || '#38bdf8',
+        visible: true,
+      })
+      msg.success('已更新台账信息')
+    } else {
+      const created = await jsonPost('/api/modules', {
+        name: modForm.name.trim(),
+        module_key: modForm.module_key.trim(),
+        description: modForm.description.trim(),
+        color: modForm.color || '#38bdf8',
+      })
+      msg.success(`业务台账「${modForm.name.trim()}」已创建`)
+      if (created?.module_key) activeScope.value = created.module_key
+    }
+    showModModal.value = false
+    await store.loadModules()
+    await loadScope()
+  } catch (e: any) {
+    msg.error(e.message)
+  }
+}
+
+function deleteModule(m: LedgerModule) {
+  dialog.warning({
+    title: '删除业务台账',
+    content: `确认删除台账「${m.name}」？若台账内仍有记录，系统将自动拦截；空台账删除后会同步删除数据表。`,
+    positiveText: '确认删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await apiDelete(`/api/modules/${m.module_key}`)
+        msg.success(`已删除「${m.name}」`)
+        await store.loadModules()
+        if (activeScope.value === m.module_key) {
+          activeScope.value = businessModules.value[0]?.module_key || 'gmp'
+        }
+        await loadScope()
+      } catch (e: any) { msg.error(e.message) }
+    },
+  })
+}
+
+onMounted(async () => {
+  await store.loadModules()
+  if (!businessModules.value.some((m) => m.module_key === activeScope.value) && businessModules.value.length) {
+    activeScope.value = businessModules.value[0].module_key
+  }
+  await loadScope()
+})
+</script>
+
+<style scoped>
+.mod-page {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.sec-box {
+  padding: 18px 20px;
+}
+.sec-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.sec-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sec-desc {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sec-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.scope-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.dirty-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.tier-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tier-block + .tier-block {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--border);
+}
+.tier-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tier-num {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  background: var(--ef-block-bg);
+  color: var(--ef-block-ink);
+}
+.tier-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.tier-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.mod-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 12px;
+}
+.mod-card {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.mod-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.mod-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.mod-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.mod-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.mod-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  flex: 1;
+}
+.mod-core-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.mod-sub-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.mod-editing-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #111111;
+  font-weight: 700;
+}
+.field-label-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.lock-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  line-height: 17px;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+.dict-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.mod-desc {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+.mod-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.grp-block {
+  border-top: 1px solid var(--border);
+  padding: 14px 0 18px;
+}
+.grp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.grp-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.grp-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.grp-count {
+  font-size: 11px;
+  color: var(--muted);
+}
+.grp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  gap: 10px;
+}
+.field-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.field-card:hover {
+  border-color: var(--border-strong);
+}
+.field-card.hiddenField {
+  opacity: 0.56;
+}
+.field-main {
+  min-width: 0;
+  flex: 1;
+}
+.field-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.field-meta {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.field-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.field-hover-ops {
+  display: flex;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+}
+.field-card:hover .field-hover-ops {
+  opacity: 1;
+}
+.mini-op {
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.mini-op:hover { color: var(--ink); border-color: var(--border-strong); }
+.mini-op.danger:hover { color: var(--danger); border-color: var(--danger); }
+
+.vis-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.vis-pill.on {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.empty-hint {
+  padding: 30px 0;
+  text-align: center;
+  color: var(--muted);
+}
+</style>
