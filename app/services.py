@@ -1,11 +1,461 @@
+from datetime import date, datetime
 import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
 from app.config import BRAND_DIR, load_layouts
-from app.db import query_all, query_one, quote_ident
+from app.db import query_all, query_one, quote_ident, transaction, write_log
 from app.gmp_reports import GMP_FIELD_DEFS, WRITABLE_FIELDS, active_gmp_fields, existing_columns
+
+VALID_ASSET_STATUSES = {"在库", "已领用", "借用中", "维修中", "待回收", "已报废"}
+VALID_MAINT_STATUSES = {"待处理", "维修中", "已完成", "无法修复"}
+
+
+def validate_iso_date(raw: Optional[str], field_label: str = "日期") -> Optional[str]:
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s or s.lower() in ("nat", "nan", "none"):
+        return None
+    part = s[:10]
+    try:
+        date.fromisoformat(part)
+        return part
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{field_label}格式无效（需 YYYY-MM-DD）：{s}")
+
+
+def validate_non_negative_cost(raw: Any, field_label: str = "费用") -> float:
+    if raw is None or str(raw).strip() == "":
+        return 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{field_label}必须是有效数字")
+    if val < 0 or val != val:  # NaN check
+        raise HTTPException(status_code=400, detail=f"{field_label}不能为负数")
+    return round(val, 2)
+
+
+def _cur_one(cur: Any, sql: str, params: Optional[tuple] = None) -> Optional[Dict[str, Any]]:
+    if params:
+        cur.execute(sql, params)
+    else:
+        cur.execute(sql)
+    return cur.fetchone()
+
+
+def _has_open_loan(cur: Any, tag: str) -> bool:
+    row = _cur_one(cur, "SELECT id FROM loan_records WHERE asset_tag=%s AND status='借用中' LIMIT 1", (tag,))
+    return bool(row)
+
+
+def _has_open_maintenance(cur: Any, tag: str) -> bool:
+    row = _cur_one(
+        cur,
+        "SELECT id FROM maintenance_tickets WHERE asset_tag=%s AND status IN ('待处理','维修中') LIMIT 1",
+        (tag,),
+    )
+    return bool(row)
+
+
+def validate_asset_status_transition(cur: Any, old: Dict[str, Any], new_status: str) -> str:
+    old_status = str(old.get("status") or "在库").strip()
+    target = str(new_status or old_status or "在库").strip()
+    if target not in VALID_ASSET_STATUSES:
+        raise HTTPException(status_code=400, detail=f"无效的资产状态：{target}")
+    if target == old_status:
+        return target
+    tag = str(old.get("asset_tag") or "").strip()
+    if old_status == "借用中" or _has_open_loan(cur, tag):
+        raise HTTPException(status_code=400, detail=f"设备「{tag}」当前正在借用中，请先通过「借用归还」流程变更状态，禁止直接修改")
+    if old_status == "维修中" or _has_open_maintenance(cur, tag):
+        raise HTTPException(status_code=400, detail=f"设备「{tag}」存在未完结维修工单，请先通过「维修记录」完结或报废流程变更状态，禁止直接修改")
+    if target == "借用中":
+        raise HTTPException(status_code=400, detail="请通过「借用登记」将设备转为「借用中」，禁止直接修改状态")
+    if target == "维修中":
+        raise HTTPException(status_code=400, detail="请通过「维修登记」将设备转为「维修中」，禁止直接修改状态")
+    return target
+
+
+def op_checkout_asset(asset_id: int, employee_name: str, department: str, note: str, operator: str) -> Dict[str, Any]:
+    emp = str(employee_name or "").strip()
+    if not emp:
+        raise HTTPException(status_code=400, detail="领用人不能为空")
+    with transaction() as cur:
+        row = _cur_one(cur, "SELECT * FROM assets WHERE id=%s FOR UPDATE", (asset_id,))
+        if not row:
+            raise HTTPException(status_code=404, detail="资产不存在")
+        if row.get("status") != "在库":
+            raise HTTPException(status_code=400, detail=f"当前资产状态为「{row.get('status')}」，仅「在库」设备可领用")
+        if _has_open_loan(cur, row["asset_tag"]) or _has_open_maintenance(cur, row["asset_tag"]):
+            raise HTTPException(status_code=400, detail=f"设备「{row['asset_tag']}」仍有未完结借用/维修单，无法领用")
+        dept = str(department or "").strip() or str(row.get("department") or "")
+        cur.execute(
+            "UPDATE assets SET status='已领用', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
+            (emp, dept, operator, asset_id),
+        )
+        write_log(asset_id, row["asset_tag"], "领用", operator, emp, note=str(note or "").strip(), cur=cur)
+        return _cur_one(cur, "SELECT * FROM assets WHERE id=%s", (asset_id,)) or row
+
+
+def op_checkin_asset(asset_id: int, location: str, target_status: str, note: str, operator: str) -> Dict[str, Any]:
+    st = str(target_status or "在库").strip() or "在库"
+    if st not in ("在库", "待回收"):
+        raise HTTPException(status_code=400, detail=f"归还目标状态仅支持「在库」或「待回收」，不支持「{st}」")
+    cols = set(existing_columns("assets"))
+    with transaction() as cur:
+        row = _cur_one(cur, "SELECT * FROM assets WHERE id=%s FOR UPDATE", (asset_id,))
+        if not row:
+            raise HTTPException(status_code=404, detail="资产不存在")
+        cur_status = str(row.get("status") or "")
+        if cur_status not in ("已领用", "借用中", "待回收"):
+            raise HTTPException(status_code=400, detail=f"当前资产状态为「{cur_status}」，仅「已领用 / 借用中 / 待回收」设备可执行归还")
+        if _has_open_maintenance(cur, row["asset_tag"]):
+            raise HTTPException(status_code=400, detail=f"设备「{row['asset_tag']}」存在未完结维修单，请先处理维修单")
+        if "location" in cols:
+            loc = str(location or "").strip() or str(row.get("location") or "")
+            cur.execute(
+                "UPDATE assets SET status=%s, employee_id=NULL, employee_name='', location=%s, last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
+                (st, loc, operator, asset_id),
+            )
+        else:
+            cur.execute(
+                "UPDATE assets SET status=%s, employee_id=NULL, employee_name='', last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
+                (st, operator, asset_id),
+            )
+        cur.execute(
+            "UPDATE loan_records SET status='已归还', actual_return_at=NOW() WHERE asset_tag=%s AND status='借用中'",
+            (row["asset_tag"],),
+        )
+        write_log(asset_id, row["asset_tag"], "归还", operator, row.get("employee_name", ""), note=str(note or "").strip(), cur=cur)
+        return _cur_one(cur, "SELECT * FROM assets WHERE id=%s", (asset_id,)) or row
+
+
+def op_create_maintenance(
+    asset_tag: str,
+    issue_desc: str,
+    vendor: str,
+    cost: Any,
+    status: str,
+    notes: str,
+    operator: str,
+) -> Dict[str, Any]:
+    tag = str(asset_tag or "").strip()
+    issue = str(issue_desc or "").strip()
+    if not tag or not issue:
+        raise HTTPException(status_code=400, detail="资产编号与故障描述不能为空")
+    st = str(status or "维修中").strip() or "维修中"
+    if st not in ("待处理", "维修中"):
+        raise HTTPException(status_code=400, detail=f"新建维修单初始状态仅支持「维修中」或「待处理」，不支持「{st}」")
+    cost_val = validate_non_negative_cost(cost, "维修费用")
+    with transaction() as cur:
+        asset = _cur_one(cur, "SELECT id, asset_tag, status, employee_name FROM assets WHERE asset_tag=%s FOR UPDATE", (tag,))
+        if not asset:
+            raise HTTPException(status_code=404, detail=f"未找到已登记设备「{tag}」，请先在资产台账中入库")
+        if asset.get("status") == "已报废":
+            raise HTTPException(status_code=400, detail=f"设备「{tag}」已报废，无法登记送修")
+        if asset.get("status") == "借用中" or _has_open_loan(cur, tag):
+            raise HTTPException(status_code=400, detail=f"设备「{tag}」当前正在借用中，请先归还借用单后再登记送修")
+        if _has_open_maintenance(cur, tag):
+            raise HTTPException(status_code=400, detail=f"设备「{tag}」已有未完结的维修工单，请勿重复登记")
+        cur.execute(
+            """
+            INSERT INTO maintenance_tickets (asset_tag, issue_desc, vendor, cost, status, reported_by, notes)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (tag, issue, str(vendor or "").strip(), cost_val, st, operator, str(notes or "").strip()),
+        )
+        mid = cur.lastrowid
+        cur.execute("UPDATE assets SET status='维修中', updated_by=%s WHERE id=%s", (operator, asset["id"]))
+        write_log(
+            asset["id"],
+            tag,
+            "登记维修",
+            operator,
+            asset.get("employee_name", ""),
+            scope="asset",
+            note=f"{issue}（状态：{st}，工单 #{mid}）",
+            cur=cur,
+        )
+        return _cur_one(cur, "SELECT * FROM maintenance_tickets WHERE id=%s", (mid,)) or {"id": mid, "asset_tag": tag}
+
+
+def op_update_maintenance(
+    ticket_id: int,
+    status: str,
+    cost: Any,
+    vendor: Optional[str],
+    notes: Optional[str],
+    operator: str,
+) -> Dict[str, Any]:
+    st = str(status or "").strip()
+    if st not in VALID_MAINT_STATUSES:
+        raise HTTPException(status_code=400, detail=f"无效的维修单状态：{st}")
+    with transaction() as cur:
+        old = _cur_one(cur, "SELECT * FROM maintenance_tickets WHERE id=%s FOR UPDATE", (ticket_id,))
+        if not old:
+            raise HTTPException(status_code=404, detail="维修记录不存在")
+        new_cost = float(old["cost"] or 0) if cost is None else validate_non_negative_cost(cost, "维修费用")
+        new_vendor = old["vendor"] if vendor is None else str(vendor).strip()
+        new_notes = old["notes"] if notes is None else str(notes).strip()
+        done_sql = ", completed_at=NOW()" if st in ("已完成", "无法修复") else ""
+        cur.execute(
+            f"UPDATE maintenance_tickets SET status=%s, cost=%s, vendor=%s, notes=%s{done_sql} WHERE id=%s",
+            (st, new_cost, new_vendor, new_notes, ticket_id),
+        )
+        asset = _cur_one(cur, "SELECT id, employee_name FROM assets WHERE asset_tag=%s FOR UPDATE", (old["asset_tag"],))
+        if asset:
+            if st == "已完成":
+                cur.execute(
+                    "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
+                    (operator, asset["id"]),
+                )
+            elif st == "无法修复":
+                cur.execute(
+                    "UPDATE assets SET status='已报废', employee_id=NULL, employee_name='', updated_by=%s WHERE id=%s",
+                    (operator, asset["id"]),
+                )
+                cur.execute(
+                    "UPDATE loan_records SET status='已归还', actual_return_at=NOW() WHERE asset_tag=%s AND status='借用中'",
+                    (old["asset_tag"],),
+                )
+            elif st in ("待处理", "维修中"):
+                cur.execute("UPDATE assets SET status='维修中', updated_by=%s WHERE id=%s", (operator, asset["id"]))
+        write_log(
+            asset["id"] if asset else None,
+            old["asset_tag"],
+            "维修更新",
+            operator,
+            (asset or {}).get("employee_name", ""),
+            scope="asset",
+            note=f"工单 #{ticket_id}：{old['status']} → {st}（费用 ¥{new_cost:.2f}）",
+            cur=cur,
+        )
+        return _cur_one(cur, "SELECT * FROM maintenance_tickets WHERE id=%s", (ticket_id,)) or old
+
+
+def op_delete_maintenance(ticket_id: int, operator: str) -> Dict[str, Any]:
+    with transaction() as cur:
+        old = _cur_one(cur, "SELECT * FROM maintenance_tickets WHERE id=%s FOR UPDATE", (ticket_id,))
+        if not old:
+            raise HTTPException(status_code=404, detail="维修记录不存在")
+        asset = _cur_one(cur, "SELECT id, status FROM assets WHERE asset_tag=%s FOR UPDATE", (old["asset_tag"],))
+        cur.execute("DELETE FROM maintenance_tickets WHERE id=%s", (ticket_id,))
+        if old.get("status") in ("待处理", "维修中") and asset and asset.get("status") == "维修中":
+            other = _cur_one(
+                cur,
+                "SELECT id FROM maintenance_tickets WHERE asset_tag=%s AND status IN ('待处理','维修中') LIMIT 1",
+                (old["asset_tag"],),
+            )
+            if not other:
+                cur.execute(
+                    "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', updated_by=%s WHERE id=%s",
+                    (operator, asset["id"]),
+                )
+        write_log(
+            asset["id"] if asset else None,
+            old["asset_tag"],
+            "删除维修记录",
+            operator,
+            scope="asset",
+            note=f"删除工单 #{ticket_id}：{str(old.get('issue_desc') or '')[:120]}",
+            cur=cur,
+        )
+    return {"ok": True}
+
+
+def op_create_loan(
+    asset_tag: str,
+    borrower: str,
+    department: str,
+    expected_return_date: Optional[str],
+    note: str,
+    operator: str,
+) -> Dict[str, Any]:
+    tag = str(asset_tag or "").strip()
+    b_name = str(borrower or "").strip()
+    if not tag or not b_name:
+        raise HTTPException(status_code=400, detail="资产编号与借用人不能为空")
+    due = validate_iso_date(expected_return_date, "预计归还日期")
+    with transaction() as cur:
+        asset = _cur_one(cur, "SELECT id, asset_tag, status FROM assets WHERE asset_tag=%s FOR UPDATE", (tag,))
+        if not asset:
+            raise HTTPException(status_code=404, detail=f"未找到已登记设备「{tag}」，请先在资产台账中入库")
+        if asset.get("status") != "在库":
+            raise HTTPException(status_code=400, detail=f"设备「{tag}」当前状态为「{asset.get('status')}」，仅「在库」设备可借出")
+        if _has_open_loan(cur, tag):
+            raise HTTPException(status_code=400, detail=f"设备「{tag}」正在借用中，请勿重复借出")
+        if _has_open_maintenance(cur, tag):
+            raise HTTPException(status_code=400, detail=f"设备「{tag}」仍有未完结维修单，暂不可借出")
+        cur.execute(
+            """
+            INSERT INTO loan_records (asset_tag, borrower, department, expected_return_date, status, operator, note)
+            VALUES (%s, %s, %s, %s, '借用中', %s, %s)
+            """,
+            (tag, b_name, str(department or "").strip(), due, operator, str(note or "").strip()),
+        )
+        lid = cur.lastrowid
+        cur.execute(
+            "UPDATE assets SET status='借用中', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
+            (b_name, str(department or "").strip(), operator, asset["id"]),
+        )
+        write_log(
+            asset["id"],
+            tag,
+            "借用登记",
+            operator,
+            b_name,
+            scope="asset",
+            note=f"借用单 #{lid} · 预计归还：{due or '未设定'} {str(note or '').strip()}".strip(),
+            cur=cur,
+        )
+        return _cur_one(cur, "SELECT * FROM loan_records WHERE id=%s", (lid,)) or {"id": lid, "asset_tag": tag}
+
+
+def op_return_loan(loan_id: int, operator: str) -> Dict[str, Any]:
+    with transaction() as cur:
+        old = _cur_one(cur, "SELECT * FROM loan_records WHERE id=%s FOR UPDATE", (loan_id,))
+        if not old:
+            raise HTTPException(status_code=404, detail="借用记录不存在")
+        if old.get("status") == "已归还":
+            return old
+        cur.execute("UPDATE loan_records SET status='已归还', actual_return_at=NOW() WHERE id=%s", (loan_id,))
+        asset = _cur_one(cur, "SELECT id FROM assets WHERE asset_tag=%s FOR UPDATE", (old["asset_tag"],))
+        if asset:
+            cur.execute(
+                "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
+                (operator, asset["id"]),
+            )
+        write_log(
+            asset["id"] if asset else None,
+            old["asset_tag"],
+            "借用归还",
+            operator,
+            old.get("borrower", ""),
+            scope="asset",
+            note=f"借用单 #{loan_id} 已归还入库",
+            cur=cur,
+        )
+        return _cur_one(cur, "SELECT * FROM loan_records WHERE id=%s", (loan_id,)) or old
+
+
+def op_delete_loan(loan_id: int, operator: str) -> Dict[str, Any]:
+    with transaction() as cur:
+        old = _cur_one(cur, "SELECT * FROM loan_records WHERE id=%s FOR UPDATE", (loan_id,))
+        if not old:
+            raise HTTPException(status_code=404, detail="借用记录不存在")
+        asset = _cur_one(cur, "SELECT id, status FROM assets WHERE asset_tag=%s FOR UPDATE", (old["asset_tag"],))
+        cur.execute("DELETE FROM loan_records WHERE id=%s", (loan_id,))
+        if old.get("status") == "借用中" and asset and asset.get("status") in ("借用中", "已领用"):
+            other = _cur_one(
+                cur,
+                "SELECT id FROM loan_records WHERE asset_tag=%s AND status='借用中' LIMIT 1",
+                (old["asset_tag"],),
+            )
+            if not other:
+                cur.execute(
+                    "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', updated_by=%s WHERE id=%s",
+                    (operator, asset["id"]),
+                )
+        write_log(
+            asset["id"] if asset else None,
+            old["asset_tag"],
+            "删除借用记录",
+            operator,
+            old.get("borrower", ""),
+            scope="asset",
+            note=f"删除借用单 #{loan_id}",
+            cur=cur,
+        )
+    return {"ok": True}
+
+
+def op_recover_asset(asset_id: int, operator: str) -> Dict[str, Any]:
+    with transaction() as cur:
+        old = _cur_one(cur, "SELECT * FROM assets WHERE id=%s FOR UPDATE", (asset_id,))
+        if not old:
+            raise HTTPException(status_code=404, detail="资产不存在")
+        cur_status = str(old.get("status") or "")
+        if cur_status == "在库":
+            return {"ok": True, "already": True}
+        if cur_status not in ("待回收", "已报废"):
+            raise HTTPException(status_code=400, detail=f"当前资产状态为「{cur_status}」，仅「待回收 / 已报废」设备可恢复在库")
+        if _has_open_loan(cur, old["asset_tag"]) or _has_open_maintenance(cur, old["asset_tag"]):
+            raise HTTPException(status_code=400, detail=f"设备「{old['asset_tag']}」仍有未完结借用或维修单，无法直接恢复在库")
+        cur.execute(
+            "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
+            (operator, asset_id),
+        )
+        write_log(
+            asset_id,
+            old["asset_tag"],
+            "回收至在库",
+            operator,
+            old.get("employee_name", ""),
+            scope="asset",
+            note=f"从「{cur_status}」恢复在库",
+            cur=cur,
+        )
+    return {"ok": True}
+
+
+def op_scrap_asset(asset_id: int, operator: str) -> Dict[str, Any]:
+    with transaction() as cur:
+        old = _cur_one(cur, "SELECT * FROM assets WHERE id=%s FOR UPDATE", (asset_id,))
+        if not old:
+            raise HTTPException(status_code=404, detail="资产不存在")
+        if old.get("status") == "已报废":
+            raise HTTPException(status_code=400, detail=f"资产「{old['asset_tag']}」已处于报废状态")
+        cur.execute(
+            "UPDATE assets SET status='已报废', employee_id=NULL, employee_name='', updated_by=%s WHERE id=%s",
+            (operator, asset_id),
+        )
+        cur.execute(
+            "UPDATE loan_records SET status='已归还', actual_return_at=NOW() WHERE asset_tag=%s AND status='借用中'",
+            (old["asset_tag"],),
+        )
+        cur.execute(
+            "UPDATE maintenance_tickets SET status='无法修复', completed_at=NOW() WHERE asset_tag=%s AND status IN ('待处理','维修中')",
+            (old["asset_tag"],),
+        )
+        write_log(
+            asset_id,
+            old["asset_tag"],
+            "转为报废",
+            operator,
+            old.get("employee_name", ""),
+            scope="asset",
+            note="资产标记为已报废（同步关闭未完结借用与维修单）",
+            cur=cur,
+        )
+    return {"ok": True}
+
+
+def op_delete_asset(asset_id: int, operator: str, note: str = "") -> bool:
+    with transaction() as cur:
+        old = _cur_one(cur, "SELECT * FROM assets WHERE id=%s FOR UPDATE", (asset_id,))
+        if not old:
+            return False
+        tag = old["asset_tag"]
+        if _has_open_loan(cur, tag):
+            raise HTTPException(status_code=400, detail=f"设备「{tag}」存在未归还的借用单，请先办理归还后再删除")
+        if _has_open_maintenance(cur, tag):
+            raise HTTPException(status_code=400, detail=f"设备「{tag}」存在未完结的维修工单，请先完结或关闭维修单后再删除")
+        cur.execute("DELETE FROM assets WHERE id=%s", (asset_id,))
+        write_log(
+            asset_id,
+            tag,
+            "删除",
+            operator,
+            old.get("employee_name", ""),
+            before_obj=old,
+            scope="asset",
+            note=note,
+            cur=cur,
+        )
+    return True
 
 ASSET_LABELS = {
     "asset_tag": "固资号", "serial_number": "序列号(SN)", "name": "资产名称",
@@ -258,7 +708,8 @@ def resolve_ref_value(linked_asset: Optional[Dict[str, Any]], ref_key: str) -> s
 
 
 def resolve_master_asset(asset_tag: str = "", serial_number: str = "", q: str = "") -> Optional[Dict[str, Any]]:
-    """Lookup a single master asset by asset_tag (priority 1) or serial_number (priority 2)."""
+    """Lookup a single master asset by asset_tag (priority 1) or serial_number (priority 2).
+    Also falls back to matching serial_number when a scan/input passed via asset_tag misses."""
     tag = str(asset_tag or "").strip()
     sn = str(serial_number or "").strip()
     kw = str(q or "").strip()
@@ -271,6 +722,10 @@ def resolve_master_asset(asset_tag: str = "", serial_number: str = "", q: str = 
             match_by = "asset_tag"
     if not row and sn:
         row = query_one("SELECT * FROM assets WHERE LOWER(TRIM(serial_number))=LOWER(%s) AND TRIM(serial_number)<>'' LIMIT 1", (sn,))
+        if row:
+            match_by = "serial_number"
+    if not row and tag and not sn:
+        row = query_one("SELECT * FROM assets WHERE LOWER(TRIM(serial_number))=LOWER(%s) AND TRIM(serial_number)<>'' LIMIT 1", (tag,))
         if row:
             match_by = "serial_number"
     if not row and kw:

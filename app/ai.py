@@ -1,15 +1,30 @@
 import json
+import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from fastapi import HTTPException
 from openai import AsyncOpenAI
 
 from app.config import REPORTS_DIR, load_layouts
-from app.db import execute, query_all, query_one, quote_ident, write_log
+from app.db import execute, query_all, query_one, quote_ident, transaction, write_log
 from app.gmp_reports import WRITABLE_FIELDS, existing_columns, export_gmp_excel, get_gmp_stats
 from app.reports import _style_workbook, generate_report, get_overview_stats
+from app.services import (
+    op_checkin_asset, op_checkout_asset, op_create_loan, op_create_maintenance,
+    validate_asset_status_transition,
+)
 
 PENDING_ACTIONS: Dict[str, Dict[str, Any]] = {}
+PENDING_ACTION_TTL_SECONDS = 600
+WRITE_ALLOWED_ROLES = {"admin", "operator"}
+
+
+def _prune_pending_actions(now: Optional[float] = None) -> None:
+    ts = time.time() if now is None else now
+    expired = [k for k, v in PENDING_ACTIONS.items() if ts - float(v.get("created_at") or 0) > PENDING_ACTION_TTL_SECONDS]
+    for k in expired:
+        PENDING_ACTIONS.pop(k, None)
 
 WRITE_TOOLS = {
     "create_asset", "update_asset", "checkout_asset", "checkin_asset",
@@ -360,6 +375,8 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
         mod = query_one("SELECT * FROM ledger_modules WHERE module_key=%s", (mod_key,))
         if not mod:
             return False, f"未找到台账模块 {mod_key}"
+        if bool(mod.get("is_builtin")) or mod_key in ("asset", "gmp") or mod.get("table_name") in ("assets", "gmp_assets"):
+            return False, f"内置核心台账「{mod['name']}」禁止通过动态台账工具写入，请使用专用工具"
         q_table = quote_ident(mod["table_name"])
         fields = args.get("fields") or {}
         if not isinstance(fields, dict):
@@ -379,43 +396,40 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
         return True, f"已新增「{mod['name']}」记录 {tag}"
 
     if tool_name == "create_maintenance":
-        issue = (args.get("issue_desc") or "").strip()
-        if not issue:
-            return False, "缺少故障描述 (issue_desc)"
-        mid = execute(
-            "INSERT INTO maintenance_tickets (asset_tag, issue_desc, vendor, cost, status, reported_by) VALUES (%s, %s, %s, %s, '维修中', %s)",
-            (tag, issue, str(args.get("vendor") or "").strip(), float(args.get("cost") or 0), operator),
-        )
         try:
-            a = query_one("SELECT id FROM assets WHERE asset_tag=%s", (tag,))
-            if a:
-                execute("UPDATE assets SET status='维修中', updated_by=%s WHERE id=%s", (operator, a["id"]))
-        except Exception:
-            pass
-        write_log(mid, tag, "登记维修", operator, scope="asset", note=f"AI 助手登记：{issue}")
-        return True, f"已登记维修单：{tag}（{issue}）"
+            op_create_maintenance(
+                tag,
+                str(args.get("issue_desc") or ""),
+                str(args.get("vendor") or ""),
+                args.get("cost", 0),
+                "维修中",
+                "AI 助手登记",
+                operator,
+            )
+            return True, f"已登记维修单：{tag}（{str(args.get('issue_desc') or '').strip()}）"
+        except HTTPException as exc:
+            return False, str(exc.detail)
 
     if tool_name == "create_loan":
-        borrower = (args.get("borrower") or "").strip()
-        if not borrower:
-            return False, "缺少借用人 (borrower)"
-        due = (args.get("expected_return_date") or "").strip()[:10] or None
-        lid = execute(
-            "INSERT INTO loan_records (asset_tag, borrower, department, expected_return_date, status, operator, note) VALUES (%s, %s, %s, %s, '借用中', %s, %s)",
-            (tag, borrower, str(args.get("department") or "").strip(), due, operator, str(args.get("note") or "").strip()),
-        )
         try:
-            a = query_one("SELECT id FROM assets WHERE asset_tag=%s", (tag,))
-            if a:
-                execute("UPDATE assets SET status='借用中', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s", (borrower, str(args.get("department") or "").strip(), operator, a["id"]))
-        except Exception:
-            pass
-        write_log(lid, tag, "借用登记", operator, borrower, scope="asset", note="AI 助手登记借用")
-        return True, f"已登记借用：{tag} → {borrower}"
+            op_create_loan(
+                tag,
+                str(args.get("borrower") or ""),
+                str(args.get("department") or ""),
+                args.get("expected_return_date"),
+                str(args.get("note") or "AI 助手登记借用"),
+                operator,
+            )
+            return True, f"已登记借用：{tag} → {str(args.get('borrower') or '').strip()}"
+        except HTTPException as exc:
+            return False, str(exc.detail)
 
     if tool_name == "create_asset":
         if query_one("SELECT id FROM assets WHERE asset_tag=%s", (tag,)):
             return False, f"固资号 {tag} 已存在"
+        init_status = str(args.get("status") or "在库").strip()
+        if init_status in ("借用中", "维修中"):
+            return False, "新建资产请先以「在库」入库，再通过借用或维修流程变更状态"
         cols = set(existing_columns("assets"))
         cand = {
             "asset_tag": tag,
@@ -424,7 +438,7 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
             "category": str(args.get("category") or "笔记本").strip(),
             "brand": str(args.get("brand") or "").strip(),
             "model": str(args.get("model") or "").strip(),
-            "status": str(args.get("status") or "在库").strip(),
+            "status": init_status,
             "department": str(args.get("department") or "").strip(),
             "location": str(args.get("location") or "").strip(),
             "purchase_cost": args.get("purchase_cost"),
@@ -439,8 +453,10 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
             ins_vals.append(json.dumps(cf_obj, ensure_ascii=False))
         col_sql = ", ".join(quote_ident(c) for c in ins_cols)
         ph_sql = ", ".join(["%s"] * len(ins_cols))
-        aid = execute(f"INSERT INTO assets ({col_sql}) VALUES ({ph_sql})", tuple(ins_vals))
-        write_log(aid, tag, "入库", operator, after_obj=args, note="AI 助手创建")
+        with transaction() as cur:
+            cur.execute(f"INSERT INTO assets ({col_sql}) VALUES ({ph_sql})", tuple(ins_vals))
+            aid = cur.lastrowid
+            write_log(aid, tag, "入库", operator, after_obj=args, note="AI 助手创建", cur=cur)
         return True, f"已创建资产 {tag}"
 
     row = query_one("SELECT * FROM assets WHERE asset_tag=%s", (tag,))
@@ -450,52 +466,66 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
     if tool_name == "update_asset":
         cols = set(existing_columns("assets"))
         fields = [f for f in ("status", "department", "location", "serial_number", "specs", "notes", "name", "brand", "model", "category") if f in cols]
-        updates = []
-        vals = []
-        for f in fields:
-            if f in args and args[f] is not None:
-                updates.append(f"{quote_ident(f)}=%s")
-                vals.append(args[f])
-        if isinstance(args.get("custom_fields"), dict) and "custom_fields_json" in cols:
-            try:
-                cur_cf = json.loads(row.get("custom_fields_json") or "{}")
-            except Exception:
-                cur_cf = {}
-            cur_cf.update({str(k): str(v).strip() for k, v in args["custom_fields"].items()})
-            updates.append("custom_fields_json=%s")
-            vals.append(json.dumps(cur_cf, ensure_ascii=False))
-        if not updates:
-            return False, "未提供要修改的字段"
-        vals.append(row["id"])
-        execute(f"UPDATE assets SET {', '.join(updates)} WHERE id=%s", tuple(vals))
-        write_log(row["id"], tag, "编辑", operator, before_obj=row, after_obj=args, note="AI 助手修改")
-        return True, f"已更新资产 {tag}"
+        try:
+            with transaction() as cur:
+                cur.execute("SELECT * FROM assets WHERE id=%s FOR UPDATE", (row["id"],))
+                locked_row = cur.fetchone()
+                if not locked_row:
+                    return False, f"未找到固资号 {tag}"
+                updates = []
+                vals = []
+                for f in fields:
+                    if f in args and args[f] is not None:
+                        v = args[f]
+                        if f == "status":
+                            v = validate_asset_status_transition(cur, locked_row, str(v))
+                            if v in ("在库", "已报废"):
+                                updates.append("employee_id=NULL")
+                                updates.append("employee_name=''")
+                        updates.append(f"{quote_ident(f)}=%s")
+                        vals.append(v)
+                if isinstance(args.get("custom_fields"), dict) and "custom_fields_json" in cols:
+                    try:
+                        cur_cf = json.loads(locked_row.get("custom_fields_json") or "{}")
+                    except Exception:
+                        cur_cf = {}
+                    cur_cf.update({str(k): str(v).strip() for k, v in args["custom_fields"].items()})
+                    updates.append("custom_fields_json=%s")
+                    vals.append(json.dumps(cur_cf, ensure_ascii=False))
+                if not updates:
+                    return False, "未提供要修改的字段"
+                vals.append(locked_row["id"])
+                cur.execute(f"UPDATE assets SET {', '.join(updates)} WHERE id=%s", tuple(vals))
+                write_log(locked_row["id"], tag, "编辑", operator, before_obj=locked_row, after_obj=args, note="AI 助手修改", cur=cur)
+            return True, f"已更新资产 {tag}"
+        except HTTPException as exc:
+            return False, str(exc.detail)
 
     if tool_name == "checkout_asset":
-        emp = (args.get("employee_name") or "").strip()
-        dept = (args.get("department") or row.get("department") or "").strip()
-        execute(
-            "UPDATE assets SET status='已领用', employee_name=%s, department=%s, last_checkout_at=NOW() WHERE id=%s",
-            (emp, dept, row["id"]),
-        )
-        write_log(row["id"], tag, "领用", operator, target_employee=emp, note=args.get("note", "AI 助手签出"))
-        return True, f"已将 {tag} 签出给 {emp}"
+        try:
+            op_checkout_asset(
+                row["id"],
+                str(args.get("employee_name") or ""),
+                str(args.get("department") or ""),
+                str(args.get("note") or "AI 助手签出"),
+                operator,
+            )
+            return True, f"已将 {tag} 签出给 {str(args.get('employee_name') or '').strip()}"
+        except HTTPException as exc:
+            return False, str(exc.detail)
 
     if tool_name == "checkin_asset":
-        cols = set(existing_columns("assets"))
-        if "location" in cols:
-            loc = (args.get("location") or row.get("location") or "").strip()
-            execute(
-                "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', location=%s, last_checkin_at=NOW() WHERE id=%s",
-                (loc, row["id"]),
+        try:
+            op_checkin_asset(
+                row["id"],
+                str(args.get("location") or ""),
+                "在库",
+                str(args.get("note") or "AI 助手归还"),
+                operator,
             )
-        else:
-            execute(
-                "UPDATE assets SET status='在库', employee_id=NULL, employee_name='', last_checkin_at=NOW() WHERE id=%s",
-                (row["id"],),
-            )
-        write_log(row["id"], tag, "归还", operator, target_employee=row.get("employee_name", ""), note=args.get("note", "AI 助手归还"))
-        return True, f"已将 {tag} 归还入库"
+            return True, f"已将 {tag} 归还入库"
+        except HTTPException as exc:
+            return False, str(exc.detail)
 
     return False, f"未知写工具: {tool_name}"
 
@@ -505,10 +535,11 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
     if not model:
         raise ValueError("尚未配置模型名称，请点击「AI 设置」填写。")
     client = _make_client(cfg)
-    avail_tools = [t for t in AI_TOOLS if not (user_role == "auditor" and t["function"]["name"] in WRITE_TOOLS)]
+    can_write = user_role in WRITE_ALLOWED_ROLES
+    avail_tools = [t for t in AI_TOOLS if (can_write or t["function"]["name"] not in WRITE_TOOLS)]
     sys_prompt = cfg.get("system_prompt", "")
-    if user_role == "auditor":
-        sys_prompt += "\n[当前用户为只读合规审计员，仅允许查询、统计和导出报表，不允许任何写入操作。]"
+    if not can_write:
+        sys_prompt += "\n[当前用户无写入权限，仅允许查询、统计和导出报表，严禁调用任何写入工具。]"
     messages: List[Dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
     for h in history[-12:]:
         if h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str):
@@ -585,23 +616,45 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                 out = json.dumps(get_gmp_stats(), ensure_ascii=False)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "search_gmp_assets":
+                active_cols = set(existing_columns("gmp_assets"))
                 conds = []
                 params = []
                 kw = (args.get("keyword") or "").strip()
                 if kw:
                     like = f"%{kw}%"
-                    cols = ["hostname", "ip_address", "mac_address", "asset_tag", "serial_number", "model", "department", "location", "system_owner", "system_owner_name", "instrument_name", "instrument_code", "onsite_person"]
-                    conds.append("(" + " OR ".join(f"{c} LIKE %s" for c in cols) + ")")
-                    params.extend([like] * len(cols))
+                    scols = [
+                        c for c in (
+                            "hostname", "ip_address", "mac_address", "asset_tag", "serial_number",
+                            "model", "department", "location", "system_owner", "system_owner_name",
+                            "instrument_name", "instrument_code", "onsite_person", "custom_fields_json",
+                        )
+                        if c in active_cols
+                    ]
+                    if scols:
+                        conds.append("(" + " OR ".join(f"{quote_ident(c)} LIKE %s" for c in scols) + ")")
+                        params.extend([like] * len(scols))
                 for k in ("is_gmp", "is_vendor_pc", "has_usb_permission"):
-                    if args.get(k):
-                        conds.append(f"{k}=%s")
+                    if args.get(k) and k in active_cols:
+                        conds.append(f"{quote_ident(k)}=%s")
                         params.append(args[k])
                 where = ("WHERE " + " AND ".join(conds)) if conds else ""
-                rows = query_all(
-                    f"SELECT hostname, ip_address, asset_tag, serial_number, model, location, building, room, department, system_owner_name, is_vendor_pc, is_gmp, instrument_name, instrument_code, onsite_person, has_usb_permission, no_local_admin, anti_delete_enabled, sccm_status, sep_version FROM gmp_assets {where} ORDER BY id DESC LIMIT 30",
-                    tuple(params) if params else None,
-                )
+                sel_cols = [
+                    c for c in (
+                        "hostname", "ip_address", "asset_tag", "serial_number", "model",
+                        "location", "building", "room", "department", "system_owner_name",
+                        "is_vendor_pc", "is_gmp", "instrument_name", "instrument_code",
+                        "onsite_person", "has_usb_permission", "no_local_admin",
+                        "anti_delete_enabled", "sccm_status", "sep_version", "custom_fields_json",
+                    )
+                    if c in active_cols
+                ]
+                if not sel_cols:
+                    rows = []
+                else:
+                    rows = query_all(
+                        f"SELECT {', '.join(quote_ident(c) for c in sel_cols)} FROM gmp_assets {where} ORDER BY id DESC LIMIT 30",
+                        tuple(params) if params else None,
+                    )
                 out = json.dumps(rows, ensure_ascii=False, default=str)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "export_gmp_excel":
@@ -625,13 +678,16 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                 mod = query_one("SELECT * FROM ledger_modules WHERE module_key=%s", (mod_key,))
                 if not mod:
                     out = json.dumps({"error": f"未找到台账模块 {mod_key}"}, ensure_ascii=False)
+                elif bool(mod.get("is_builtin")) or mod_key in ("asset", "gmp") or mod.get("table_name") in ("assets", "gmp_assets"):
+                    out = json.dumps({"error": f"内置台账「{mod['name']}」请使用专用查询工具"}, ensure_ascii=False)
                 else:
+                    q_tbl = quote_ident(mod["table_name"])
                     kw = (args.get("keyword") or "").strip()
                     if kw:
                         like = f"%{kw}%"
-                        rows = query_all(f"SELECT asset_tag, custom_fields_json, updated_at FROM `{mod['table_name']}` WHERE asset_tag LIKE %s OR custom_fields_json LIKE %s ORDER BY id DESC LIMIT 30", (like, like))
+                        rows = query_all(f"SELECT asset_tag, custom_fields_json, updated_at FROM {q_tbl} WHERE asset_tag LIKE %s OR custom_fields_json LIKE %s ORDER BY id DESC LIMIT 30", (like, like))
                     else:
-                        rows = query_all(f"SELECT asset_tag, custom_fields_json, updated_at FROM `{mod['table_name']}` ORDER BY id DESC LIMIT 30")
+                        rows = query_all(f"SELECT asset_tag, custom_fields_json, updated_at FROM {q_tbl} ORDER BY id DESC LIMIT 30")
                     out = json.dumps(rows, ensure_ascii=False, default=str)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "export_ledger_excel":
@@ -642,9 +698,12 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                 mod = query_one("SELECT * FROM ledger_modules WHERE module_key=%s", (mod_key,))
                 if not mod:
                     out = json.dumps({"error": f"未找到台账模块 {mod_key}"}, ensure_ascii=False)
+                elif bool(mod.get("is_builtin")) or mod_key in ("asset", "gmp") or mod.get("table_name") in ("assets", "gmp_assets"):
+                    out = json.dumps({"error": f"内置台账「{mod['name']}」请使用专用导出工具"}, ensure_ascii=False)
                 else:
+                    q_tbl = quote_ident(mod["table_name"])
                     cf_defs = query_all("SELECT field_key, label FROM custom_field_defs WHERE scope=%s ORDER BY sort_order ASC, id ASC", (mod_key,))
-                    rows = query_all(f"SELECT asset_tag, custom_fields_json FROM `{mod['table_name']}` ORDER BY id DESC")
+                    rows = query_all(f"SELECT asset_tag, custom_fields_json FROM {q_tbl} ORDER BY id DESC")
                     data = []
                     for r in rows:
                         try:
@@ -702,11 +761,22 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                 out = json.dumps(res, ensure_ascii=False)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn in WRITE_TOOLS:
-                if require_confirm:
+                if user_role not in WRITE_ALLOWED_ROLES:
+                    out = json.dumps({"ok": False, "error": "权限不足：当前角色不允许执行写入操作"}, ensure_ascii=False)
+                    tool_logs.append({"tool": fn, "ok": False})
+                elif require_confirm:
+                    _prune_pending_actions()
                     aid = uuid.uuid4().hex
-                    PENDING_ACTIONS[aid] = {"tool_name": fn, "arguments": args, "operator": operator}
+                    PENDING_ACTIONS[aid] = {
+                        "tool_name": fn,
+                        "arguments": args,
+                        "operator": operator,
+                        "requester": operator,
+                        "requester_role": user_role,
+                        "created_at": time.time(),
+                    }
                     pending_actions.append({"action_id": aid, "tool_name": fn, "arguments": args})
-                    out = json.dumps({"status": "pending_confirmation", "message": f"写操作 {fn} 已等待管理员确认。"}, ensure_ascii=False)
+                    out = json.dumps({"status": "pending_confirmation", "message": f"写操作 {fn} 已等待人工确认。"}, ensure_ascii=False)
                     tool_logs.append({"tool": fn, "ok": True})
                 else:
                     ok, msg_txt = _run_write_tool(fn, args, operator)
@@ -726,11 +796,27 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
     }
 
 
-def execute_pending_action(action_id: str, approve: bool) -> Tuple[bool, str, str]:
-    item = PENDING_ACTIONS.pop(action_id, None)
+def execute_pending_action(
+    action_id: str,
+    approve: bool,
+    approver: str = "",
+    approver_role: str = "admin",
+) -> Tuple[bool, str, str]:
+    _prune_pending_actions()
+    if approver_role not in WRITE_ALLOWED_ROLES:
+        return False, "", "权限不足：当前角色无权确认或执行写操作。"
+    item = PENDING_ACTIONS.get(action_id)
     if not item:
-        return False, "", "该操作已失效或已处理。"
+        return False, "", "该操作已失效、超时或已处理。"
+    if time.time() - float(item.get("created_at") or 0) > PENDING_ACTION_TTL_SECONDS:
+        PENDING_ACTIONS.pop(action_id, None)
+        return False, item.get("tool_name", ""), "该待确认操作已超过 10 分钟有效期，请重新发起。"
+    requester = str(item.get("requester") or item.get("operator") or "")
+    if approver and requester and approver != requester and approver_role != "admin":
+        return False, item.get("tool_name", ""), "仅操作发起人本人或超级管理员可确认该待办操作。"
+    PENDING_ACTIONS.pop(action_id, None)
     if not approve:
         return True, item["tool_name"], f"已取消操作：{item['tool_name']}"
-    ok, msg = _run_write_tool(item["tool_name"], item["arguments"], item["operator"])
+    actual_operator = approver or requester or "system"
+    ok, msg = _run_write_tool(item["tool_name"], item["arguments"], actual_operator)
     return ok, item["tool_name"], msg
