@@ -31,9 +31,21 @@ from app.services import (
 
 router = APIRouter()
 
+
+def _require_gmp_enabled() -> None:
+    if not _get_module("gmp") or not existing_columns("gmp_assets"):
+        raise HTTPException(status_code=404, detail="GMP 台账模块未启用或已被删除")
+
+
 @router.get("/api/gmp/stats")
 def api_gmp_stats(_: Dict[str, Any] = Depends(get_current_user)):
-    return get_gmp_stats()
+    enabled = bool(_get_module("gmp")) and bool(existing_columns("gmp_assets"))
+    out = get_gmp_stats() if enabled else {
+        "total": 0, "gmp_count": 0, "vendor_count": 0, "usb_enabled_count": 0,
+        "has_local_admin_count": 0, "anti_delete_count": 0, "by_sccm": [], "by_department": [],
+    }
+    out["enabled"] = enabled
+    return out
 
 
 @router.get("/api/gmp")
@@ -47,6 +59,7 @@ def list_gmp(
     page_size: int = Query(default=20, ge=5, le=200),
     _: Dict[str, Any] = Depends(get_current_user),
 ):
+    _require_gmp_enabled()
     conds: List[str] = []
     params: List[Any] = []
     existing_cols = set(existing_columns("gmp_assets"))
@@ -85,6 +98,7 @@ def list_gmp(
 
 @router.post("/api/gmp")
 def create_gmp(body: GmpAssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    _require_gmp_enabled()
     data = body.model_dump()
     tag = (data.get("asset_tag") or "").strip()
     if not tag:
@@ -109,6 +123,7 @@ def create_gmp(body: GmpAssetBody, user: Dict[str, Any] = Depends(require_roles(
 
 @router.put("/api/gmp/{gmp_id}")
 def update_gmp(gmp_id: int, body: GmpAssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    _require_gmp_enabled()
     old = _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gmp_id,)))
     if not old:
         raise HTTPException(status_code=404, detail="GMP 记录不存在")
@@ -137,6 +152,7 @@ def update_gmp(gmp_id: int, body: GmpAssetBody, user: Dict[str, Any] = Depends(r
 
 @router.delete("/api/gmp/{gmp_id}")
 def delete_gmp(gmp_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
+    _require_gmp_enabled()
     old = _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gmp_id,)))
     if not old:
         raise HTTPException(status_code=404, detail="GMP 记录不存在")
@@ -147,6 +163,7 @@ def delete_gmp(gmp_id: int, user: Dict[str, Any] = Depends(require_roles("admin"
 
 @router.post("/api/gmp/batch-delete")
 def batch_delete_gmp(body: BatchDeleteBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
+    _require_gmp_enabled()
     deleted = 0
     for gmp_id in body.ids:
         old = _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gmp_id,)))
@@ -160,6 +177,7 @@ def batch_delete_gmp(body: BatchDeleteBody, user: Dict[str, Any] = Depends(requi
 
 @router.get("/api/gmp/import/template")
 def download_gmp_template(_: Dict[str, Any] = Depends(get_current_user)):
+    _require_gmp_enabled()
     data = generate_gmp_template()
     return StreamingResponse(
         io.BytesIO(data),
@@ -173,6 +191,7 @@ MAX_IMPORT_BYTES = 10 * 1024 * 1024
 
 @router.post("/api/gmp/import")
 def upload_gmp_import(file: UploadFile = File(...), user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    _require_gmp_enabled()
     content = file.file.read(MAX_IMPORT_BYTES + 1)
     if len(content) > MAX_IMPORT_BYTES:
         raise HTTPException(status_code=400, detail="导入文件不能超过 10 MB")
@@ -184,6 +203,7 @@ def upload_gmp_import(file: UploadFile = File(...), user: Dict[str, Any] = Depen
 
 @router.post("/api/gmp/export")
 def api_export_gmp(_: Dict[str, Any] = Depends(get_current_user)):
+    _require_gmp_enabled()
     try:
         return export_gmp_excel()
     except Exception as exc:

@@ -21,7 +21,7 @@ from app.gmp_reports import existing_columns, get_gmp_stats
 from app.reports import get_overview_stats
 from app.schemas import AssetBody, BatchDeleteBody, CheckinBody, CheckoutBody, EmployeeBody
 from app.services import (
-    _attach_custom_fields, _merged_labels, active_asset_columns,
+    _attach_custom_fields, _get_module, _merged_labels, active_asset_columns,
     op_checkin_asset, op_checkout_asset, op_delete_asset, resolve_master_asset,
     validate_asset_status_transition, validate_iso_date,
 )
@@ -31,7 +31,35 @@ router = APIRouter()
 @router.get("/api/stats")
 def stats(_: Dict[str, Any] = Depends(get_current_user)):
     data = get_overview_stats()
-    data["gmp"] = get_gmp_stats()
+    gmp_enabled = bool(_get_module("gmp")) and bool(existing_columns("gmp_assets"))
+    data["gmp_enabled"] = gmp_enabled
+    data["has_department"] = "department" in set(existing_columns("assets"))
+    data["gmp"] = get_gmp_stats() if gmp_enabled else {
+        "total": 0,
+        "gmp_count": 0,
+        "vendor_count": 0,
+        "usb_enabled_count": 0,
+        "has_local_admin_count": 0,
+        "anti_delete_count": 0,
+        "by_sccm": [],
+        "by_department": [],
+    }
+    ledger_summary: List[Dict[str, Any]] = []
+    for mod in query_all("SELECT module_key, name, color, table_name FROM ledger_modules WHERE module_key<>'asset' AND visible=1 ORDER BY sort_order ASC, id ASC"):
+        cnt = 0
+        try:
+            c_row = query_one(f"SELECT COUNT(*) AS cnt FROM {quote_ident(mod['table_name'])}")
+            cnt = int((c_row or {}).get("cnt") or 0)
+        except Exception:
+            cnt = 0
+        ledger_summary.append({
+            "module_key": mod["module_key"],
+            "name": mod["name"],
+            "color": mod.get("color") or "#38bdf8",
+            "count": cnt,
+            "route": "/gmp" if mod["module_key"] == "gmp" else f"/ledger/{mod['module_key']}",
+        })
+    data["ledger_summary"] = ledger_summary
     return data
 
 

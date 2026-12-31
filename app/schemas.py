@@ -109,7 +109,7 @@ class GmpAssetBody(BaseModel):
 
 
 class CustomFieldBody(BaseModel):
-    scope: str = "gmp"
+    scope: str = "asset"
     label: str
     field_key: str = ""
     field_type: str = "text"
@@ -170,7 +170,8 @@ class ModuleReorderBody(BaseModel):
 
 
 class DynRecordBody(BaseModel):
-    asset_tag: str
+    asset_tag: str = ""
+    serial_number: str = ""
     custom_fields: Dict[str, Any] = {}
 
 

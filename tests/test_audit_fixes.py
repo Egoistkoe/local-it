@@ -39,16 +39,65 @@ class _FakeCursor:
 
 
 class TestAuditRemediation(unittest.TestCase):
-    # --- P0 Tests ---
-    def test_builtin_module_delete_blocked(self):
-        gmp_mod = {"id": 2, "module_key": "gmp", "name": "GMP 台账", "table_name": "gmp_assets", "is_builtin": 1}
+    # --- P0 & Modularity Tests ---
+    def test_builtin_asset_delete_blocked_and_gmp_deletable_when_empty(self):
         asset_mod = {"id": 1, "module_key": "asset", "name": "资产台账", "table_name": "assets", "is_builtin": 1}
+        gmp_mod = {"id": 2, "module_key": "gmp", "name": "GMP 台账", "table_name": "gmp_assets", "is_builtin": 0}
         admin_user = {"uid": 1, "username": "admin", "role": "admin"}
-        for mod in (gmp_mod, asset_mod):
-            with patch.object(ledgers_router, "_require_module", return_value=mod):
-                with self.assertRaises(HTTPException) as ctx:
-                    ledgers_router.api_delete_module(mod["module_key"], admin_user)
-                self.assertEqual(ctx.exception.status_code, 400)
+
+        # Core asset ledger must ALWAYS be protected
+        with patch.object(ledgers_router, "_require_module", return_value=asset_mod):
+            with self.assertRaises(HTTPException) as ctx:
+                ledgers_router.api_delete_module("asset", admin_user)
+            self.assertEqual(ctx.exception.status_code, 400)
+
+        # Optional GMP module blocked when non-empty, allowed when empty
+        with patch.object(ledgers_router, "_require_module", return_value=gmp_mod), \
+             patch.object(ledgers_router, "query_one", return_value={"cnt": 3}):
+            with self.assertRaises(HTTPException) as ctx2:
+                ledgers_router.api_delete_module("gmp", admin_user)
+            self.assertEqual(ctx2.exception.status_code, 400)
+
+        with patch.object(ledgers_router, "_require_module", return_value=gmp_mod), \
+             patch.object(ledgers_router, "query_one", return_value={"cnt": 0}), \
+             patch.object(ledgers_router, "execute") as mock_exec, \
+             patch.object(ledgers_router, "load_layouts", return_value={"gmp": []}), \
+             patch.object(ledgers_router, "save_layouts"), \
+             patch.object(ledgers_router, "write_log"):
+            res = ledgers_router.api_delete_module("gmp", admin_user)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["deleted"], "gmp")
+            self.assertTrue(any("DROP TABLE IF EXISTS `gmp_assets`" in str(c) for c in mock_exec.call_args_list))
+
+    def test_four_core_skeleton_unlocks_department_and_dyn_has_dual_anchors(self):
+        self.assertEqual(
+            services_mod.ASSET_CORE_LOCKED_KEYS,
+            frozenset({"asset_tag", "serial_number", "status", "employee_name"}),
+        )
+        self.assertNotIn("department", services_mod.ASSET_CORE_LOCKED_KEYS)
+
+        # Dynamic ledger default layout must lock BOTH core anchors (asset_tag + serial_number)
+        with patch.object(services_mod, "_get_cf_defs", return_value=[]):
+            dyn_defaults = services_mod._default_layout_items("mod_lab_devices")
+        keys = [x["key"] for x in dyn_defaults]
+        self.assertEqual(keys, ["asset_tag", "serial_number"])
+        self.assertTrue(all(x.get("locked") and x.get("lock_role") == "anchor" for x in dyn_defaults))
+
+        # op_checkout_asset succeeds even when department column was dropped from assets
+        asset = {"id": 8, "asset_tag": "FA008", "status": "在库", "employee_name": ""}
+        fake_cur = _FakeCursor(fetchone_seq=[asset, None, None, dict(asset, status="已领用", employee_name="张三")])
+
+        @contextmanager
+        def _fake_tx():
+            yield fake_cur
+
+        with patch.object(services_mod, "existing_columns", return_value=["id", "asset_tag", "serial_number", "status", "employee_name"]), \
+             patch.object(services_mod, "transaction", _fake_tx), \
+             patch.object(services_mod, "write_log"):
+            out = services_mod.op_checkout_asset(8, "张三", "IT部", "测试", "admin")
+            self.assertEqual(out["status"], "已领用")
+        upd_sqls = [sql for sql, _ in fake_cur.executed if "UPDATE assets SET" in sql]
+        self.assertTrue(upd_sqls and all("department=" not in s for s in upd_sqls))
 
     def test_dynamic_ledger_write_endpoints_block_builtin_tables(self):
         asset_mod = {"id": 1, "module_key": "asset", "name": "资产台账", "table_name": "assets", "is_builtin": 1}

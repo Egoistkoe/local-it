@@ -355,56 +355,6 @@ def init_db() -> None:
             )
             cur.execute(
                 """
-                CREATE TABLE IF NOT EXISTS gmp_assets (
-                    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    asset_tag VARCHAR(100) NOT NULL UNIQUE COMMENT '计算机资产号',
-                    serial_number VARCHAR(120) NOT NULL DEFAULT '' COMMENT '计算机序列号',
-                    hostname VARCHAR(120) NOT NULL DEFAULT '' COMMENT 'hostname',
-                    ip_address VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'ip地址',
-                    mac_address VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'MAC地址',
-                    model VARCHAR(120) NOT NULL DEFAULT '' COMMENT '计算机型号',
-                    location VARCHAR(120) NOT NULL DEFAULT '' COMMENT '基地位置',
-                    building VARCHAR(64) NOT NULL DEFAULT '' COMMENT '楼号',
-                    room VARCHAR(64) NOT NULL DEFAULT '' COMMENT '房间号',
-                    department VARCHAR(120) NOT NULL DEFAULT '' COMMENT '部门',
-                    system_owner VARCHAR(100) NOT NULL DEFAULT '' COMMENT 'systemowner',
-                    system_owner_name VARCHAR(100) NOT NULL DEFAULT '' COMMENT 'systemowner(姓名)',
-                    is_vendor_pc VARCHAR(16) NOT NULL DEFAULT '否' COMMENT '是否供应商电脑',
-                    is_gmp VARCHAR(16) NOT NULL DEFAULT '是' COMMENT '是否GMP',
-                    instrument_name VARCHAR(191) NOT NULL DEFAULT '' COMMENT '连接仪器名称',
-                    instrument_software VARCHAR(255) NOT NULL DEFAULT '' COMMENT '仪器软件名称和版本号',
-                    instrument_code VARCHAR(120) NOT NULL DEFAULT '' COMMENT '仪器编号',
-                    instrument_asset_tag VARCHAR(120) NOT NULL DEFAULT '' COMMENT '仪器设备资产号',
-                    onsite_person VARCHAR(100) NOT NULL DEFAULT '' COMMENT 'onsite人员',
-                    security_exception VARCHAR(255) NOT NULL DEFAULT '' COMMENT '安全例外',
-                    hide_recycle_bin VARCHAR(16) NOT NULL DEFAULT '否' COMMENT '隐藏回收站',
-                    os_name VARCHAR(120) NOT NULL DEFAULT '' COMMENT '系统版本',
-                    os_version VARCHAR(120) NOT NULL DEFAULT '' COMMENT '版本号',
-                    sep_version VARCHAR(120) NOT NULL DEFAULT '' COMMENT 'sep版本',
-                    has_usb_permission VARCHAR(16) NOT NULL DEFAULT '否' COMMENT '是否有usb权限',
-                    no_local_admin VARCHAR(16) NOT NULL DEFAULT '是' COMMENT '没有本地管理员权限',
-                    anti_delete_enabled VARCHAR(16) NOT NULL DEFAULT '是' COMMENT '设置防删除',
-                    sccm_status VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'SCCM状态',
-                    notes TEXT NULL COMMENT '备注',
-                    updated_by VARCHAR(100) NOT NULL DEFAULT '' COMMENT '更新人',
-                    last_modified_by VARCHAR(100) NOT NULL DEFAULT '' COMMENT '最后修改人',
-                    last_modified_at DATETIME NULL COMMENT '最后修改时间',
-                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                    INDEX idx_gmp_host (hostname),
-                    INDEX idx_gmp_ip (ip_address),
-                    INDEX idx_gmp_sn (serial_number),
-                    INDEX idx_gmp_dept (department),
-                    INDEX idx_gmp_loc (location),
-                    INDEX idx_gmp_flag (is_gmp),
-                    INDEX idx_gmp_vendor (is_vendor_pc),
-                    INDEX idx_gmp_inst (instrument_code),
-                    INDEX idx_gmp_owner (system_owner)
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-                """
-            )
-            cur.execute(
-                """
                 CREATE TABLE IF NOT EXISTS ledger_modules (
                     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
                     module_key VARCHAR(64) NOT NULL UNIQUE,
@@ -419,6 +369,78 @@ def init_db() -> None:
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                 """
             )
+            cur.execute("SELECT COUNT(*) AS cnt FROM ledger_modules")
+            lm_cnt = cur.fetchone()
+            if not lm_cnt or int(lm_cnt["cnt"]) == 0:
+                cur.execute(
+                    """
+                    INSERT INTO ledger_modules (module_key, name, description, color, table_name, is_builtin, visible, sort_order)
+                    VALUES
+                        ('asset', '资产台账', '常规 IT 设备台账（笔记本/台式机/显示器/外设等）', '#2563eb', 'assets', 1, 1, 0),
+                        ('gmp', 'GMP 台账', 'GMP 计算机与实验室仪器合规台账（可选业务台账，支持自由增删）', '#4f46e5', 'gmp_assets', 0, 1, 1)
+                    """
+                )
+
+            # Migration 4: demote gmp to an optional, deletable business ledger
+            cur.execute("SELECT version FROM schema_version WHERE version=4")
+            if not cur.fetchone():
+                cur.execute("UPDATE ledger_modules SET is_builtin=0 WHERE module_key='gmp'")
+                _record_migration(cur, 4, "demote gmp module to optional deletable business ledger")
+
+            # Only initialize/maintain gmp_assets when the optional gmp module is still registered
+            cur.execute("SELECT id FROM ledger_modules WHERE module_key='gmp' LIMIT 1")
+            has_gmp_mod = bool(cur.fetchone())
+            if has_gmp_mod:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS gmp_assets (
+                        id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                        asset_tag VARCHAR(100) NOT NULL UNIQUE COMMENT '计算机资产号',
+                        serial_number VARCHAR(120) NOT NULL DEFAULT '' COMMENT '计算机序列号',
+                        hostname VARCHAR(120) NOT NULL DEFAULT '' COMMENT 'hostname',
+                        ip_address VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'ip地址',
+                        mac_address VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'MAC地址',
+                        model VARCHAR(120) NOT NULL DEFAULT '' COMMENT '计算机型号',
+                        location VARCHAR(120) NOT NULL DEFAULT '' COMMENT '基地位置',
+                        building VARCHAR(64) NOT NULL DEFAULT '' COMMENT '楼号',
+                        room VARCHAR(64) NOT NULL DEFAULT '' COMMENT '房间号',
+                        department VARCHAR(120) NOT NULL DEFAULT '' COMMENT '部门',
+                        system_owner VARCHAR(100) NOT NULL DEFAULT '' COMMENT 'systemowner',
+                        system_owner_name VARCHAR(100) NOT NULL DEFAULT '' COMMENT 'systemowner(姓名)',
+                        is_vendor_pc VARCHAR(16) NOT NULL DEFAULT '否' COMMENT '是否供应商电脑',
+                        is_gmp VARCHAR(16) NOT NULL DEFAULT '是' COMMENT '是否GMP',
+                        instrument_name VARCHAR(191) NOT NULL DEFAULT '' COMMENT '连接仪器名称',
+                        instrument_software VARCHAR(255) NOT NULL DEFAULT '' COMMENT '仪器软件名称和版本号',
+                        instrument_code VARCHAR(120) NOT NULL DEFAULT '' COMMENT '仪器编号',
+                        instrument_asset_tag VARCHAR(120) NOT NULL DEFAULT '' COMMENT '仪器设备资产号',
+                        onsite_person VARCHAR(100) NOT NULL DEFAULT '' COMMENT 'onsite人员',
+                        security_exception VARCHAR(255) NOT NULL DEFAULT '' COMMENT '安全例外',
+                        hide_recycle_bin VARCHAR(16) NOT NULL DEFAULT '否' COMMENT '隐藏回收站',
+                        os_name VARCHAR(120) NOT NULL DEFAULT '' COMMENT '系统版本',
+                        os_version VARCHAR(120) NOT NULL DEFAULT '' COMMENT '版本号',
+                        sep_version VARCHAR(120) NOT NULL DEFAULT '' COMMENT 'sep版本',
+                        has_usb_permission VARCHAR(16) NOT NULL DEFAULT '否' COMMENT '是否有usb权限',
+                        no_local_admin VARCHAR(16) NOT NULL DEFAULT '是' COMMENT '没有本地管理员权限',
+                        anti_delete_enabled VARCHAR(16) NOT NULL DEFAULT '是' COMMENT '设置防删除',
+                        sccm_status VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'SCCM状态',
+                        notes TEXT NULL COMMENT '备注',
+                        updated_by VARCHAR(100) NOT NULL DEFAULT '' COMMENT '更新人',
+                        last_modified_by VARCHAR(100) NOT NULL DEFAULT '' COMMENT '最后修改人',
+                        last_modified_at DATETIME NULL COMMENT '最后修改时间',
+                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                        INDEX idx_gmp_host (hostname),
+                        INDEX idx_gmp_ip (ip_address),
+                        INDEX idx_gmp_sn (serial_number),
+                        INDEX idx_gmp_dept (department),
+                        INDEX idx_gmp_loc (location),
+                        INDEX idx_gmp_flag (is_gmp),
+                        INDEX idx_gmp_vendor (is_vendor_pc),
+                        INDEX idx_gmp_inst (instrument_code),
+                        INDEX idx_gmp_owner (system_owner)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """
+                )
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS custom_field_defs (
@@ -438,7 +460,23 @@ def init_db() -> None:
             _ensure_column(cur, "custom_field_defs", "categories_json", "TEXT NULL")
             _ensure_column(cur, "assets", "custom_fields_json", "TEXT NULL")
             _ensure_column(cur, "assets", "updated_by", "VARCHAR(100) NOT NULL DEFAULT ''")
-            _ensure_column(cur, "gmp_assets", "custom_fields_json", "TEXT NULL")
+            if has_gmp_mod:
+                _ensure_column(cur, "gmp_assets", "custom_fields_json", "TEXT NULL")
+
+            # Ensure all existing custom dynamic business ledgers have built-in serial_number anchor column
+            cur.execute("SELECT table_name FROM ledger_modules WHERE module_key NOT IN ('asset', 'gmp')")
+            for dyn_row in cur.fetchall() or []:
+                tbl = str(dyn_row.get("table_name") or "").strip()
+                if not tbl:
+                    continue
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s",
+                    (tbl,),
+                )
+                t_exists = cur.fetchone()
+                if t_exists and int(t_exists["cnt"]) > 0:
+                    _ensure_column(cur, tbl, "serial_number", "VARCHAR(128) NOT NULL DEFAULT ''")
+
             _ensure_column(cur, "asset_logs", "scope", "VARCHAR(64) NOT NULL DEFAULT 'asset'")
             cur.execute("ALTER TABLE asset_logs MODIFY COLUMN scope VARCHAR(64) NOT NULL DEFAULT 'asset'")
             _ensure_column(cur, "asset_logs", "changes_json", "TEXT NULL")
@@ -448,6 +486,7 @@ def init_db() -> None:
             _record_migration(cur, 1, "initial schema")
             _record_migration(cur, 2, "add admin_users.token_version and is_active for session revocation")
             _record_migration(cur, 3, "add custom_field_defs.categories_json for category-scoped fields")
+            _record_migration(cur, 5, "add built-in serial_number anchor column to dynamic business ledgers")
 
             cur.execute(
                 """
@@ -485,17 +524,6 @@ def init_db() -> None:
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                 """
             )
-            cur.execute("SELECT COUNT(*) AS cnt FROM ledger_modules")
-            lm_cnt = cur.fetchone()
-            if not lm_cnt or int(lm_cnt["cnt"]) == 0:
-                cur.execute(
-                    """
-                    INSERT INTO ledger_modules (module_key, name, description, color, table_name, is_builtin, visible, sort_order)
-                    VALUES
-                        ('asset', '资产台账', '常规 IT 设备台账（笔记本/台式机/显示器/外设等）', '#2563eb', 'assets', 1, 1, 0),
-                        ('gmp', 'GMP 台账', 'GMP 计算机与实验室仪器合规台账', '#4f46e5', 'gmp_assets', 1, 1, 1)
-                    """
-                )
 
             cur.execute("SELECT COUNT(*) AS cnt FROM admin_users")
             row = cur.fetchone()
