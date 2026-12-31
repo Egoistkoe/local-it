@@ -37,13 +37,18 @@
       :rows="flatRows"
       :columns="columns"
       :total="total"
+      :page="page"
+      :page-size="pageSize"
+      :save-row="saveAssetRow"
       :loading="loading"
       :can-write="store.canWrite"
       :can-create="activeTab === '' || activeTab === '在库'"
       :empty-text="activeTab === '已领用' ? '暂无已领用设备（可在「全部设备 / 在库可用」行尾点击领用）' : (activeTab === '已报废' ? '暂无已报废设备' : '当前筛选条件下暂无记录')"
       :is-admin="store.isAdmin"
       :action-width="292"
-      @search="(q) => { query = q; load() }"
+      @search="(q) => { query = q; page = 1; load() }"
+      @update:page="(p) => { page = p; load() }"
+      @update:page-size="(ps) => { pageSize = ps; page = 1; load() }"
       @refresh="load"
       @create="openCreate"
       @cell-save="onCellSave"
@@ -343,6 +348,8 @@ const opsBadge = reactive({ mt: 0, loan: 0 })
 const items = ref<any[]>([])
 const layoutItems = ref<any[]>([])
 const total = ref(0)
+const page = ref(1)
+const pageSize = ref(50)
 const loading = ref(false)
 const submitting = ref(false)
 const query = ref('')
@@ -419,6 +426,7 @@ const flatTabs = [
   { key: '已领用', label: '已领用' },
   { key: '__loans__', label: '借用记录' },
   { key: '__maintenance__', label: '维修记录' },
+  { key: '待回收', label: '待回收' },
   { key: '已报废', label: '已报废' },
 ]
 
@@ -627,7 +635,7 @@ async function load() {
   try {
     const [lay, d] = await Promise.all([
       api('/api/layouts/asset'),
-      api(`/api/assets?q=${encodeURIComponent(query.value)}&status=${encodeURIComponent(statusFilter.value)}&page=1&page_size=200`),
+      api(`/api/assets?q=${encodeURIComponent(query.value)}&status=${encodeURIComponent(statusFilter.value)}&page=${page.value}&page_size=${pageSize.value}`),
     ])
     layoutItems.value = Array.isArray(lay) ? lay : []
     items.value = d.items || []
@@ -639,33 +647,37 @@ async function load() {
   }
 }
 
-async function onCellSave({ row, field }: { row: any; field: string }) {
+async function saveAssetRow(row: any) {
   const mergedCf: Record<string, any> = { ...(row.custom_fields || {}) }
   for (const [k, v] of Object.entries(row)) {
     if (k.startsWith('cf__')) {
       mergedCf[k.slice(4)] = v == null ? '' : String(v)
     }
   }
+  await jsonPut(`/api/assets/${row.id}`, {
+    asset_tag: row.asset_tag || '',
+    serial_number: row.serial_number || '',
+    name: row.name || '',
+    category: row.category || '笔记本',
+    brand: row.brand || '',
+    model: row.model || '',
+    status: row.status || '在库',
+    employee_name: row.employee_name || '',
+    department: row.department || '',
+    location: row.location || '',
+    purchase_date: row.purchase_date ? String(row.purchase_date).slice(0, 10) : '',
+    purchase_cost: parseOptionalNumber(row.purchase_cost, false),
+    warranty_months: parseOptionalNumber(row.warranty_months, true),
+    specs: row.specs || '',
+    notes: row.notes || '',
+    custom_fields: mergedCf,
+  })
+  row.custom_fields = mergedCf
+}
+
+async function onCellSave({ row, field }: { row: any; field: string }) {
   try {
-    await jsonPut(`/api/assets/${row.id}`, {
-      asset_tag: row.asset_tag || '',
-      serial_number: row.serial_number || '',
-      name: row.name || '',
-      category: row.category || '笔记本',
-      brand: row.brand || '',
-      model: row.model || '',
-      status: row.status || '在库',
-      employee_name: row.employee_name || '',
-      department: row.department || '',
-      location: row.location || '',
-      purchase_date: row.purchase_date ? String(row.purchase_date).slice(0, 10) : '',
-      purchase_cost: parseOptionalNumber(row.purchase_cost, false),
-      warranty_months: parseOptionalNumber(row.warranty_months, true),
-      specs: row.specs || '',
-      notes: row.notes || '',
-      custom_fields: mergedCf,
-    })
-    row.custom_fields = mergedCf
+    await saveAssetRow(row)
     const label = columns.value.find((c) => c.field === field)?.title || field
     msg.success(`已保存 ${row.asset_tag} · ${label}`)
   } catch (e: any) {
@@ -908,6 +920,7 @@ function selectFlatTab(key: string) {
     router.replace({ path: '/assets', query: { tab: 'maintenance' } })
   } else {
     statusFilter.value = key
+    page.value = 1
     router.replace({ path: '/assets', query: key ? { status: key } : {} })
     load()
   }
