@@ -7,15 +7,15 @@
           <h3 class="sys-title">员工档案</h3>
           <p class="sys-desc">关联资产领用与借用记录的员工名录</p>
         </div>
-        <n-space>
-          <n-input v-model:value="empQ" size="small" clearable placeholder="搜索姓名 / 工号 / 部门..." style="width: 220px" @keyup.enter="load" />
+        <n-space class="sys-actions">
+          <n-input v-model:value="empQ" size="small" clearable placeholder="搜索姓名 / 工号 / 部门..." class="sys-search-inp" @keyup.enter="load" />
           <n-button size="small" secondary @click="load">查询</n-button>
           <n-button v-if="store.canWrite" size="small" type="primary" @click="showEmpModal = true">+ 新增员工</n-button>
         </n-space>
       </div>
-      <n-data-table :columns="empCols" :data="rows" size="small" :bordered="false" :loading="loading" />
+      <n-data-table :columns="empCols" :data="rows" size="small" :bordered="false" :loading="loading" :scroll-x="680" />
 
-      <n-modal v-model:show="showEmpModal" preset="card" title="新增员工" style="max-width: 440px">
+      <n-modal v-model:show="showEmpModal" preset="card" title="新增员工" style="width: min(440px, 94vw)">
         <n-form label-placement="left" label-width="76">
           <n-form-item label="工号"><n-input v-model:value="empForm.employee_no" /></n-form-item>
           <n-form-item label="姓名"><n-input v-model:value="empForm.name" /></n-form-item>
@@ -41,7 +41,7 @@
         </div>
         <n-button size="small" secondary @click="load">刷新</n-button>
       </div>
-      <n-data-table :columns="logCols" :data="rows" size="small" :bordered="false" :loading="loading" />
+      <n-data-table :columns="logCols" :data="rows" size="small" :bordered="false" :loading="loading" :scroll-x="720" />
     </div>
 
     <!-- 3. Imports & Reports -->
@@ -61,7 +61,7 @@
 
       <div class="import-bar">
         <span class="import-lbl">目标台账：</span>
-        <n-select v-model:value="importTarget" size="small" :options="importTargetOptions" style="width: 220px" />
+        <n-select v-model:value="importTarget" size="small" :options="importTargetOptions" class="sys-select-inp" />
         <n-button size="small" secondary tag="a" :href="templateUrl">下载 Excel 模板</n-button>
         <input ref="importFileRef" type="file" accept=".xlsx,.xls,.csv" style="display: none" @change="doImportFile" />
         <n-button v-if="store.canWrite" size="small" secondary :loading="importing" @click="importFileRef?.click()">
@@ -69,7 +69,7 @@
         </n-button>
       </div>
 
-      <n-data-table :columns="repCols" :data="rows" size="small" :bordered="false" :loading="loading" />
+      <n-data-table :columns="repCols" :data="rows" size="small" :bordered="false" :loading="loading" :scroll-x="680" />
     </div>
 
     <!-- 4. Full Settings Suite (5 Sub-tabs, 100% Native Vue 3) -->
@@ -81,9 +81,9 @@
             <span class="sub-hint">管理系统账号与角色权限（admin 管理员 / operator 现场操作员 / auditor 只读审计）</span>
             <n-button size="small" type="primary" @click="showUserModal = true">+ 新增账号</n-button>
           </div>
-          <n-data-table :columns="userCols" :data="adminUsers" size="small" :bordered="false" />
+          <n-data-table :columns="userCols" :data="adminUsers" size="small" :bordered="false" :scroll-x="640" />
 
-          <n-modal v-model:show="showUserModal" preset="card" title="新增系统账号" style="max-width: 420px">
+          <n-modal v-model:show="showUserModal" preset="card" title="新增系统账号" style="width: min(420px, 94vw)">
             <n-form label-placement="left" label-width="80">
               <n-form-item label="用户名"><n-input v-model:value="userForm.username" /></n-form-item>
               <n-form-item label="显示名称"><n-input v-model:value="userForm.display_name" /></n-form-item>
@@ -635,9 +635,26 @@ onMounted(load)
   text-decoration: none;
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
+.sys-search-inp,
+.sys-select-inp {
+  width: 220px;
+}
 :deep(.rep-dl-btn:hover) {
   background: var(--ef-yellow);
   border-color: var(--ef-yellow);
   color: #141414;
+}
+@media (max-width: 768px) {
+  .sys-wrap {
+    padding: 14px 12px;
+  }
+  .sys-search-inp,
+  .sys-select-inp {
+    width: 100%;
+    min-width: 160px;
+  }
+  .sub-head {
+    flex-wrap: wrap;
+  }
 }
 </style>

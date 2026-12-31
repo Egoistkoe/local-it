@@ -173,6 +173,18 @@
           <div class="ef-main-wrap">
             <header class="app-topbar">
               <div class="topbar-left">
+                <button
+                  type="button"
+                  class="mobile-menu-btn"
+                  aria-label="打开导航菜单"
+                  aria-controls="ef-mobile-drawer"
+                  :aria-expanded="mobileDrawerOpen ? 'true' : 'false'"
+                  @click="openMobileDrawer"
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+                    <path d="M3 6h18M3 12h18M3 18h14" />
+                  </svg>
+                </button>
                 <span class="topbar-rec mono">[ · REC · ]</span>
                 <span class="topbar-crumb mono">{{ currentSection }}</span>
                 <span class="topbar-sep" aria-hidden="true">//</span>
@@ -251,6 +263,89 @@
             </main>
           </div>
 
+          <!-- Mobile App-Style Fixed Bottom Navigation Bar (<= 768px Only) -->
+          <nav class="ef-bottom-nav" aria-label="移动端快捷导航">
+            <button
+              type="button"
+              class="bnav-item"
+              :class="{ active: route.path === '/dashboard' }"
+              @click="router.push('/dashboard')"
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+                <path d="M4 4l6 6M20 4l-6 6M4 20l6-6M20 20l-6-6" />
+                <rect x="9" y="9" width="6" height="6" />
+              </svg>
+              <span>总览</span>
+            </button>
+
+            <button
+              type="button"
+              class="bnav-item"
+              :class="{ active: route.path === '/assets' }"
+              @click="router.push('/assets')"
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="13" />
+                <path d="M8 21h8M12 17v4" />
+              </svg>
+              <span>资产</span>
+            </button>
+
+            <button
+              type="button"
+              class="bnav-scan-btn"
+              aria-label="现场扫码查资产"
+              @click="triggerQuickScan"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" aria-hidden="true">
+                <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" />
+                <path d="M7 12h10" />
+              </svg>
+              <span class="mono">扫码</span>
+            </button>
+
+            <button
+              type="button"
+              class="bnav-item"
+              :class="{ active: route.path === '/gmp' || route.path.startsWith('/ledger/') }"
+              @click="router.push('/gmp')"
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" />
+                <path d="M3 9h18M9 9v12" />
+              </svg>
+              <span>台账</span>
+            </button>
+
+            <button
+              type="button"
+              class="bnav-item"
+              :class="{ active: mobileDrawerOpen || route.path.startsWith('/system') || route.path === '/modules' }"
+              aria-controls="ef-mobile-drawer"
+              :aria-expanded="mobileDrawerOpen ? 'true' : 'false'"
+              @click="openMobileDrawer"
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" />
+                <rect x="14" y="3" width="7" height="7" />
+                <rect x="3" y="14" width="7" height="7" />
+                <rect x="14" y="14" width="7" height="7" />
+              </svg>
+              <span>更多</span>
+            </button>
+          </nav>
+
+          <!-- Swipeable Native <dialog> Mobile Navigation Drawer -->
+          <MobileNavDrawer
+            ref="mobileDrawerRef"
+            @state-change="mobileDrawerOpen = $event"
+            @logout="doLogout"
+          />
+
+          <!-- Global App-Ready Barcode Scanner + Quick Lookup Bridge -->
+          <ScanModal />
+          <MobileQuickScan />
+
           <!-- Stealth Draggable WebGL AI Assistant -->
           <AiOrbAssistant />
         </div>
@@ -308,6 +403,9 @@ import {
 } from 'naive-ui'
 import AiOrbAssistant from '@/components/AiOrbAssistant.vue'
 import EndfieldSplash from '@/components/EndfieldSplash.vue'
+import MobileNavDrawer from '@/components/MobileNavDrawer.vue'
+import MobileQuickScan from '@/components/MobileQuickScan.vue'
+import ScanModal from '@/components/ScanModal.vue'
 import { useAppStore } from '@/stores/app'
 
 interface NavItem {
@@ -334,6 +432,15 @@ const openGroups = reactive<Record<string, boolean>>({
 const showCmd = ref(false)
 const cmdQuery = ref('')
 const cmdInputRef = ref<any>(null)
+const mobileDrawerRef = ref<InstanceType<typeof MobileNavDrawer> | null>(null)
+const mobileDrawerOpen = ref(false)
+
+function openMobileDrawer() {
+  mobileDrawerRef.value?.openDrawer?.()
+}
+function triggerQuickScan() {
+  window.dispatchEvent(new CustomEvent('local-it:quick-scan'))
+}
 
 const naiveTheme = computed(() => (store.theme === 'dark' ? darkTheme : null))
 const themeOverrides = computed(() => {
@@ -1103,17 +1210,114 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
   border-right: 1.5px solid var(--border-strong);
 }
 
-@media (max-width: 680px) {
-  .app-topbar { padding: 0 12px; gap: 8px; }
-  .ef-stage-shell { padding-inline: 12px; }
-  .stage-margin-note { display: none; }
-  .ef-margin-slot {
-    flex: 0 0 24px;
-    height: 24px;
+.mobile-menu-btn {
+  display: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ef-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .ef-rail {
+    display: none;
   }
-  .ef-margin-slot.bottom {
-    flex: 0 0 28px;
-    height: 28px;
+  .ef-main-wrap,
+  .ef-app-frame.rail-pinned .ef-main-wrap {
+    margin-left: 0;
+  }
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+  .app-topbar {
+    min-height: calc(52px + var(--ef-safe-top, 0px));
+    height: auto;
+    padding: calc(6px + var(--ef-safe-top, 0px)) max(12px, var(--ef-safe-right, 0px)) 6px max(12px, var(--ef-safe-left, 0px));
+    gap: 8px;
+  }
+  .app-content {
+    padding-bottom: calc(var(--ef-mobile-bottom-h, 58px) + var(--ef-safe-bottom, 0px) + 12px);
+    scroll-padding-bottom: calc(var(--ef-mobile-bottom-h, 58px) + var(--ef-safe-bottom, 0px) + 20px);
+  }
+  .ef-stage-shell {
+    padding: 10px max(12px, var(--ef-safe-right, 0px)) 14px max(12px, var(--ef-safe-left, 0px));
+  }
+  .ef-margin-slot,
+  .ef-corner {
+    display: none;
+  }
+
+  .ef-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-nav);
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: center;
+    min-height: calc(var(--ef-mobile-bottom-h, 58px) + var(--ef-safe-bottom, 0px));
+    padding: 4px max(6px, var(--ef-safe-right, 0px)) max(6px, var(--ef-safe-bottom, 0px)) max(6px, var(--ef-safe-left, 0px));
+    background: var(--panel-solid);
+    border-top: 1px solid var(--border-strong);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.24);
+  }
+  .bnav-item {
+    position: relative;
+    min-height: 48px;
+    padding: 4px 2px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    cursor: pointer;
+  }
+  .bnav-item.active {
+    color: var(--ink);
+    font-weight: 700;
+  }
+  .bnav-item.active::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 22%;
+    right: 22%;
+    height: 2.5px;
+    background: var(--ef-yellow);
+  }
+  .bnav-scan-btn {
+    min-height: 44px;
+    margin: 0 4px;
+    padding: 4px 6px;
+    border: 1px solid var(--ef-yellow);
+    background: var(--ef-yellow);
+    color: #141414;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    cursor: pointer;
+    clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
   }
 }
 

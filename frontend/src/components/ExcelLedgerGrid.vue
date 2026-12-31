@@ -1,26 +1,61 @@
 <template>
-  <div class="excel-shell" @paste="onClipboardPaste">
-    <!-- Clean Toolbar Bar -->
+  <div class="excel-shell" :class="{ 'is-mobile-cards': showCardMode }" @paste="onClipboardPaste">
+    <!-- Clean Responsive Toolbar Bar -->
     <div class="excel-toolbar surface-card">
       <div class="toolbar-left">
-        <n-input
-          ref="searchRef"
-          v-model:value="keyword"
-          size="small"
-          clearable
-          placeholder="搜索资产号 / 关键词... (按 / 聚焦)"
-          style="width: 280px"
-          @keyup.enter="$emit('search', keyword)"
-          @clear="$emit('search', '')"
-        />
+        <div class="search-box-wrap">
+          <n-input
+            ref="searchRef"
+            v-model:value="keyword"
+            size="small"
+            clearable
+            :placeholder="isMobile ? '搜固资号 / SN / 关键词...' : '搜索资产号 / 关键词... (按 / 聚焦)'"
+            class="grid-search-input"
+            @keyup.enter="$emit('search', keyword)"
+            @clear="$emit('search', '')"
+          />
+          <button
+            type="button"
+            class="scan-inline-btn"
+            title="扫码搜索"
+            aria-label="扫码搜索"
+            @click="onScanSearch"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="square" aria-hidden="true">
+              <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" />
+              <path d="M7 12h10" />
+            </svg>
+          </button>
+        </div>
         <n-button size="small" type="primary" @click="$emit('search', keyword)">查询</n-button>
         <slot name="toolbar-extra" />
       </div>
 
       <div class="toolbar-right">
         <span class="meta-hint tnum">
-          共 <strong>{{ total }}</strong> 条 · 双击单元格直改 · 支持 Excel 粘贴
+          共 <strong>{{ total }}</strong> 条<span class="desktop-only-hint"> · 双击单元格直改 · 支持 Excel 粘贴</span>
         </span>
+
+        <!-- Mobile Card / Table View Mode Switcher -->
+        <div v-if="isMobile" class="mob-mode-toggle" role="group" aria-label="视图切换">
+          <button
+            type="button"
+            class="mob-mode-btn"
+            :class="{ active: mobileViewMode === 'cards' }"
+            @click="mobileViewMode = 'cards'"
+          >
+            卡片
+          </button>
+          <button
+            type="button"
+            class="mob-mode-btn"
+            :class="{ active: mobileViewMode === 'table' }"
+            @click="switchToMobileTable"
+          >
+            表格
+          </button>
+        </div>
+
         <n-button v-if="canWrite && canCreate" size="small" type="primary" @click="$emit('create')">+ 新增</n-button>
         <n-button
           v-if="isAdmin && selectedIds.length"
@@ -52,8 +87,83 @@
       </button>
     </div>
 
-    <!-- Full-Width & Full-Height Auto-Resizing vxe-table -->
-    <div ref="frameRef" class="grid-frame surface-card">
+    <!-- Mobile App-Grade Industrial Card Stream (<= 768px Default) -->
+    <div v-if="showCardMode" class="mob-cards-stage">
+      <n-spin :show="loading">
+        <div v-if="!rows.length" class="surface-card empty-box mob-empty-card">
+          <div class="empty-title">{{ emptyText || '当前筛选条件下暂无记录' }}</div>
+          <n-button v-if="canWrite && canCreate" size="small" type="primary" @click="$emit('create')">+ 新增第一条记录</n-button>
+        </div>
+
+        <div v-else class="mob-card-list">
+          <article
+            v-for="row in rows"
+            :key="row.id ?? cardPrimaryValue(row)"
+            class="mob-card surface-card"
+            :class="`st-${statusTone(row.status)}`"
+          >
+            <header class="mob-card-hd">
+              <div class="mob-card-id-wrap">
+                <label v-if="isAdmin && row.id" class="mob-chk-lbl" @click.stop>
+                  <input
+                    type="checkbox"
+                    :checked="selectedIds.includes(Number(row.id))"
+                    @change="toggleMobileSelect(Number(row.id))"
+                  />
+                </label>
+                <span class="mob-card-tag mono">{{ cardPrimaryValue(row) }}</span>
+              </div>
+              <span v-if="row.status" class="mob-status-pill" :class="`tone-${statusTone(row.status)}`">
+                {{ row.status }}
+              </span>
+            </header>
+
+            <div v-if="cardSubtitle(row)" class="mob-card-sub">
+              {{ cardSubtitle(row) }}
+            </div>
+
+            <dl class="mob-card-kv">
+              <div
+                v-for="col in visibleCardCols(row)"
+                :key="col.field"
+                class="mob-kv-item"
+              >
+                <dt>
+                  <span v-if="col.isRef" class="ref-dot" aria-hidden="true" />
+                  <span>{{ col.title }}</span>
+                </dt>
+                <dd :class="{ mono: isMonoField(col.field), 'ref-cell-val': col.isRef && row[col.field] }">
+                  {{ formatCardValue(col, row[col.field]) }}
+                </dd>
+              </div>
+            </dl>
+
+            <button
+              v-if="hiddenCardColCount(row) > 0"
+              type="button"
+              class="mob-expand-btn mono"
+              @click="toggleCardExpand(row.id)"
+            >
+              {{ expandedCards[row.id] ? '收起字段 ▲' : `展开其余 ${hiddenCardColCount(row)} 项字段 ▾` }}
+            </button>
+
+            <footer v-if="$slots.actions" class="mob-card-actions">
+              <slot name="actions" :row="row" />
+            </footer>
+          </article>
+        </div>
+      </n-spin>
+    </div>
+
+    <!-- Full-Width & Full-Height Auto-Resizing vxe-table (Desktop Default + Mobile Table Mode) -->
+    <div
+      v-else
+      ref="frameRef"
+      class="grid-frame surface-card"
+      role="region"
+      tabindex="0"
+      aria-label="数据台账表格区域"
+    >
       <n-spin :show="loading" class="grid-spin">
         <vxe-table
           ref="tableRef"
@@ -76,7 +186,7 @@
           @edit-closed="onEditClosed"
           @cell-click="onCellClick"
         >
-          <vxe-column type="checkbox" width="44" fixed="left" align="center" />
+          <vxe-column type="checkbox" width="44" :fixed="isMobile ? undefined : 'left'" align="center" />
           <vxe-column
             v-for="col in columns"
             :key="col.field"
@@ -84,7 +194,7 @@
             :title="col.title"
             :width="col.width || 140"
             :min-width="100"
-            :fixed="col.fixed"
+            :fixed="isMobile ? undefined : col.fixed"
             :align="col.field === 'purchase_cost' ? 'right' : 'left'"
             :formatter="col.field === 'purchase_cost' ? formatCurrency : undefined"
             :sortable="true"
@@ -110,7 +220,13 @@
               />
             </template>
           </vxe-column>
-          <vxe-column v-if="$slots.actions && rows.length > 0" title="操作" :width="actionWidth" fixed="right" align="center">
+          <vxe-column
+            v-if="$slots.actions && rows.length > 0"
+            title="操作"
+            :width="actionWidth"
+            :fixed="isMobile ? undefined : 'right'"
+            align="center"
+          >
             <template #default="{ row }">
               <slot name="actions" :row="row" />
             </template>
@@ -132,8 +248,10 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NInput, NSpin, useDialog, useMessage } from 'naive-ui'
+import { useMobile } from '@/composables/useMobile'
+import { requestScan } from '@/composables/useScanner'
 
 export interface GridColumn {
   field: string
@@ -185,6 +303,8 @@ const emit = defineEmits<{
 
 const message = useMessage()
 const dialog = useDialog()
+const { isMobile } = useMobile()
+
 const tableRef = ref<any>(null)
 const frameRef = ref<HTMLElement | null>(null)
 const searchRef = ref<any>(null)
@@ -193,7 +313,101 @@ const activeView = ref(props.savedViews?.[0]?.key || '')
 const selectedIds = ref<number[]>([])
 const focusedCell = ref<{ rowIndex: number; colIndex: number } | null>(null)
 const frameHeight = ref(520)
+const mobileViewMode = ref<'cards' | 'table'>('cards')
+const expandedCards = reactive<Record<number | string, boolean>>({})
 let ro: ResizeObserver | null = null
+
+const showCardMode = computed(() => isMobile.value && mobileViewMode.value === 'cards')
+
+const MONO_FIELDS = new Set(['asset_tag', 'serial_number', 'purchase_date', 'purchase_cost', 'warranty_months', 'hostname', 'ip_address'])
+const HEADER_SKIP_FIELDS = new Set(['asset_tag', 'status', 'name'])
+
+function isMonoField(field: string): boolean {
+  return MONO_FIELDS.has(field)
+}
+
+function statusTone(status: any): string {
+  const s = String(status || '')
+  if (s === '在库') return 'ready'
+  if (s === '已领用') return 'assigned'
+  if (s === '借用中') return 'loan'
+  if (s === '维修中' || s === '待回收') return 'warn'
+  if (s === '已报废') return 'scrap'
+  return 'neutral'
+}
+
+function cardPrimaryValue(row: Record<string, any>): string {
+  if (row.asset_tag) return String(row.asset_tag)
+  const first = props.columns[0]
+  if (first && row[first.field]) return String(row[first.field])
+  return `#${row.id ?? '—'}`
+}
+
+function cardSubtitle(row: Record<string, any>): string {
+  const parts: string[] = []
+  if (row.name) parts.push(String(row.name))
+  const bm = [row.brand, row.model].filter(Boolean).join(' ')
+  if (bm && (!row.name || !String(row.name).includes(bm))) parts.push(bm)
+  if (!parts.length && row.hostname) parts.push(String(row.hostname))
+  if (!parts.length && props.columns[1] && props.columns[1].field !== 'status') {
+    const v = row[props.columns[1].field]
+    if (v) parts.push(`${props.columns[1].title}: ${v}`)
+  }
+  return parts.join(' · ')
+}
+
+function cardDetailCols(row: Record<string, any>): GridColumn[] {
+  const primaryField = row.asset_tag ? 'asset_tag' : props.columns[0]?.field
+  return props.columns.filter((c) => c.field !== primaryField && !HEADER_SKIP_FIELDS.has(c.field))
+}
+
+function visibleCardCols(row: Record<string, any>): GridColumn[] {
+  const cols = cardDetailCols(row)
+  if (expandedCards[row.id]) return cols
+  // Prioritize non-empty & ref columns in the top 6 preview slots
+  const nonEmpty = cols.filter((c) => row[c.field] !== null && row[c.field] !== undefined && String(row[c.field]).trim() !== '')
+  const pool = nonEmpty.length >= 4 ? nonEmpty : cols
+  return pool.slice(0, 6)
+}
+
+function hiddenCardColCount(row: Record<string, any>): number {
+  const all = cardDetailCols(row)
+  return Math.max(0, all.length - 6)
+}
+
+function toggleCardExpand(id: number | string) {
+  expandedCards[id] = !expandedCards[id]
+}
+
+function toggleMobileSelect(id: number) {
+  const idx = selectedIds.value.indexOf(id)
+  if (idx >= 0) selectedIds.value.splice(idx, 1)
+  else selectedIds.value.push(id)
+}
+
+function formatCardValue(col: GridColumn, val: any): string {
+  if (col.field === 'purchase_cost') return formatCurrency({ cellValue: val })
+  if (val === null || val === undefined || String(val).trim() === '') return '—'
+  return String(val)
+}
+
+async function onScanSearch() {
+  const code = await requestScan({
+    title: '扫码搜索台账',
+    placeholder: '扫入固资号或 SN 立即定位...',
+  })
+  if (!code) return
+  keyword.value = code
+  emit('search', code)
+}
+
+function switchToMobileTable() {
+  mobileViewMode.value = 'table'
+  nextTick(() => {
+    observeFrame()
+    updateFrameSize()
+  })
+}
 
 function formatCurrency({ cellValue }: { cellValue: any }) {
   if (cellValue === null || cellValue === undefined || cellValue === '') return '—'
@@ -213,6 +427,14 @@ function updateFrameSize() {
   })
 }
 
+function observeFrame() {
+  ro?.disconnect()
+  if (frameRef.value && typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(updateFrameSize)
+    ro.observe(frameRef.value)
+  }
+}
+
 function selectView(key: string) {
   activeView.value = key
   emit('view-change', key)
@@ -227,6 +449,15 @@ watch(
     })
   }
 )
+
+watch(showCardMode, (cards) => {
+  if (!cards) {
+    nextTick(() => {
+      observeFrame()
+      updateFrameSize()
+    })
+  }
+})
 
 function syncSelection() {
   const $t = tableRef.value
@@ -313,10 +544,7 @@ function onKeydown(e: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', updateFrameSize)
-  if (frameRef.value && typeof ResizeObserver !== 'undefined') {
-    ro = new ResizeObserver(updateFrameSize)
-    ro.observe(frameRef.value)
-  }
+  observeFrame()
   nextTick(updateFrameSize)
 })
 
@@ -335,6 +563,10 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.excel-shell.is-mobile-cards {
+  height: auto;
+  min-height: 0;
 }
 
 .excel-toolbar {
@@ -356,6 +588,34 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
+.search-box-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.grid-search-input {
+  width: 260px;
+}
+.scan-inline-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.scan-inline-btn:hover {
+  background: var(--ef-yellow);
+  color: #141414;
+  border-color: var(--ef-yellow);
+}
+
 .meta-hint {
   font-size: 12px;
   color: var(--muted);
@@ -364,6 +624,27 @@ onBeforeUnmount(() => {
 .meta-hint strong {
   color: var(--ink);
   font-weight: 600;
+}
+
+.mob-mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+}
+.mob-mode-btn {
+  min-height: 28px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mob-mode-btn.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 800;
 }
 
 .views-strip {
@@ -402,6 +683,156 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 
+/* Mobile Industrial Card Stream */
+.mob-cards-stage {
+  width: 100%;
+}
+.mob-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mob-card {
+  padding: 12px 13px;
+  border-left: 3px solid var(--ef-yellow);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.mob-card.st-ready { border-left-color: var(--success); }
+.mob-card.st-assigned { border-left-color: #38bdf8; }
+.mob-card.st-loan { border-left-color: var(--ef-yellow); }
+.mob-card.st-warn { border-left-color: var(--warn); }
+.mob-card.st-scrap { border-left-color: var(--danger); }
+
+.mob-card-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mob-card-id-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mob-chk-lbl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+}
+.mob-chk-lbl input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ef-yellow);
+}
+.mob-card-tag {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+}
+.mob-status-pill {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.mob-status-pill.tone-ready {
+  color: var(--success);
+  background: var(--success-bg);
+  border-color: color-mix(in srgb, var(--success) 40%, transparent);
+}
+.mob-status-pill.tone-assigned {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+.mob-status-pill.tone-warn,
+.mob-status-pill.tone-loan {
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+.mob-status-pill.tone-scrap {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+.mob-card-sub {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.mob-card-kv {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 12px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.mob-kv-item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.mob-kv-item dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mob-kv-item dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink);
+  font-weight: 500;
+  overflow-wrap: break-word;
+}
+
+.mob-expand-btn {
+  align-self: flex-start;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mob-card-actions {
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mob-card-actions :deep(.n-space) {
+  flex-wrap: wrap !important;
+  justify-content: flex-start !important;
+  gap: 6px !important;
+}
+.mob-card-actions :deep(.n-button) {
+  min-height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
 .grid-frame {
   flex: 1;
   width: 100%;
@@ -423,30 +854,77 @@ onBeforeUnmount(() => {
 .empty-title {
   font-size: 13px;
   color: var(--muted);
+  text-align: center;
 }
+
 .ref-col-head {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--info);
+  color: var(--info, #38bdf8);
 }
 .ref-dot {
   width: 6px;
   height: 6px;
-  background: var(--info);
-  display: inline-block;
+  border-radius: 50%;
+  background: var(--info, #38bdf8);
   flex-shrink: 0;
 }
 .ref-cell-val {
   display: inline-block;
-  padding: 0 5px;
-  border-left: 2px solid var(--info);
-  background: var(--bg-subtle);
   color: var(--ink);
-  font-size: 12px;
-  line-height: 1.5;
+  font-weight: 500;
+  border-left: 2px solid color-mix(in srgb, var(--info, #38bdf8) 55%, transparent);
+  padding-left: 6px;
 }
 .ref-cell-empty {
   color: var(--muted);
+  opacity: 0.65;
+}
+
+@media (max-width: 768px) {
+  .excel-toolbar {
+    padding: 10px 10px;
+    gap: 8px;
+  }
+  .toolbar-left {
+    width: 100%;
+  }
+  .search-box-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+  .grid-search-input {
+    width: 100%;
+    flex: 1;
+    min-width: 0;
+  }
+  .scan-inline-btn {
+    width: 34px;
+    height: 32px;
+  }
+  .toolbar-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .desktop-only-hint {
+    display: none;
+  }
+  .views-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .views-strip::-webkit-scrollbar {
+    display: none;
+  }
+  .view-chip {
+    flex-shrink: 0;
+    min-height: 32px;
+  }
+  .excel-shell:not(.is-mobile-cards) {
+    height: calc(100dvh - 196px);
+    min-height: 360px;
+  }
 }
 </style>
