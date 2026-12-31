@@ -294,7 +294,7 @@
             />
           </div>
 
-          <div class="ef-cell">
+          <div v-if="hasDepartmentCol" class="ef-cell">
             <label class="ef-lbl">所属部门</label>
             <n-input v-model:value="checkoutForm.department" size="small" placeholder="选员工自动带出，也可手填" />
           </div>
@@ -381,6 +381,9 @@ const empSelectOptions = computed(() =>
     label: e.department ? `${e.name} · ${e.department}` : e.name,
     value: e.name,
   }))
+)
+const hasDepartmentCol = computed(() =>
+  !layoutItems.value.length || layoutItems.value.some((x) => x.key === 'department')
 )
 
 const CORE_WIDTH: Record<string, number> = {

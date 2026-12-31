@@ -1,10 +1,10 @@
 <template>
   <div class="dash-wrap">
     <EndfieldSectionTitle
-      title="现场 IT 资产与合规总览"
+      :title="hasGmp ? '现场 IT 资产与合规总览' : '现场 IT 资产与业务台账总览'"
       slug="OVERVIEW"
       code="01 // TERMINAL"
-      subtitle="实时同步全部资产、运维流转与 GMP 安全基线"
+      :subtitle="hasGmp ? '实时同步全部资产、运维流转与 GMP 安全基线' : '实时同步全部资产、运维流转与模块化业务台账'"
     >
       <template #right>
         <div class="ef-clock-pill mono tnum">
@@ -83,8 +83,13 @@
         </div>
       </header>
 
-      <!-- Endfield 4-Segment Progress & Mode Selector Bar -->
-      <div class="deck-segments" role="tablist" aria-label="态势维度切换">
+      <!-- Endfield Dynamic Segment Progress & Mode Selector Bar -->
+      <div
+        class="deck-segments"
+        role="tablist"
+        aria-label="态势维度切换"
+        :style="{ gridTemplateColumns: `repeat(${deckModes.length}, minmax(0, 1fr))` }"
+      >
         <button
           v-for="(m, i) in deckModes"
           :key="m.key"
@@ -154,7 +159,8 @@
             <span class="meta-div">/</span>
             <span>ACTIVE {{ activeRate }}%</span>
             <span class="meta-div">/</span>
-            <span>GMP {{ gmpTotal }}</span>
+            <span v-if="hasGmp">GMP {{ gmpTotal }}</span>
+            <span v-else>LEDGERS {{ ledgerSummary.length }}</span>
           </div>
         </div>
 
@@ -325,8 +331,8 @@
         </div>
       </div>
 
-      <!-- Right: GMP Compliance Baseline -->
-      <div class="surface-card panel-box">
+      <!-- Right: GMP Compliance Baseline (when GMP module enabled) OR Business Ledgers Overview -->
+      <div v-if="hasGmp" class="surface-card panel-box">
         <div class="panel-head">
           <div>
             <div class="panel-code mono">AUDIT // GMP BASELINE</div>
@@ -367,6 +373,37 @@
           </div>
         </div>
       </div>
+
+      <div v-else class="surface-card panel-box">
+        <div class="panel-head">
+          <div>
+            <div class="panel-code mono">MOD // BUSINESS LEDGERS</div>
+            <h3 class="panel-title">自定义业务台账</h3>
+          </div>
+          <n-button size="small" quaternary @click="router.push('/modules')">模块化配置 →</n-button>
+        </div>
+
+        <div v-if="!ledgerSummary.length" class="ledger-empty-box">
+          <div class="ledger-empty-hint">暂未创建自定义业务台账</div>
+          <div class="ledger-empty-sub">新建业务台账将自动绑定「固资号 + SN」双核心锚点，随时联动主资产。</div>
+          <n-button size="small" type="primary" @click="router.push('/modules')">+ 新增业务台账</n-button>
+        </div>
+
+        <div v-else class="ledger-sum-list">
+          <button
+            v-for="m in ledgerSummary"
+            :key="m.module_key"
+            type="button"
+            class="ledger-sum-row"
+            @click="router.push(m.route)"
+          >
+            <span class="ledger-sum-dot" :style="{ background: m.color || 'var(--ef-yellow)' }" aria-hidden="true" />
+            <span class="ledger-sum-name truncate">{{ m.name }}</span>
+            <span class="ledger-sum-cnt mono tnum">{{ m.count }} 条</span>
+            <span class="ledger-sum-go mono">→</span>
+          </button>
+        </div>
+      </div>
     </section>
   </div>
 </template>
@@ -400,7 +437,7 @@ const STATUS_COLOR_MAP: Record<string, string> = {
   '已报废': '#f96f68',
 }
 
-const deckModes = [
+const ALL_DECK_MODES = [
   { key: 'status', en: 'STATUS MATRIX', label: '资产状态态势', short: '状态', desc: '实时领用、在库与维保流转分布' },
   { key: 'category', en: 'CATEGORY SPEC', label: '设备分类占比', short: '分类', desc: '按硬件品类与采购原值汇总' },
   { key: 'department', en: 'DEPT ALLOCATION', label: '部门持有分布', short: '部门', desc: 'Top 部门终端资产配置规模' },
@@ -410,6 +447,15 @@ const deckModes = [
 const router = useRouter()
 const deckRef = ref<HTMLElement | null>(null)
 const stats = ref<any>(null)
+const hasGmp = computed(() => Boolean(stats.value?.gmp_enabled))
+const hasDepartment = computed(() => stats.value?.has_department !== false)
+const ledgerSummary = computed<Array<{ module_key: string; name: string; color: string; count: number; route: string }>>(
+  () => Array.isArray(stats.value?.ledger_summary) ? stats.value.ledger_summary : []
+)
+const ledgerTotalRecords = computed(() => ledgerSummary.value.reduce((acc, m) => acc + Number(m.count || 0), 0))
+const deckModes = computed(() =>
+  hasDepartment.value ? [...ALL_DECK_MODES] : ALL_DECK_MODES.filter((m) => m.key !== 'department')
+)
 const recentLogs = ref<any[]>([])
 const clock = ref('--:--:--')
 const refreshing = ref(false)
@@ -473,7 +519,7 @@ function animateKpiNumbers(target: typeof animNums) {
   countRaf = requestAnimationFrame(tick)
 }
 
-const currentDeck = computed(() => deckModes[activeDeckIdx.value] || deckModes[0])
+const currentDeck = computed(() => deckModes.value[activeDeckIdx.value] || deckModes.value[0])
 const canJumpRow = computed(() => true)
 
 const totalAssets = computed(() => Number(stats.value?.total_assets || 0))
@@ -570,7 +616,8 @@ const radarReadout = computed(() => {
 
 function stepDeck(delta: number) {
   activeSliceIdx.value = -1
-  activeDeckIdx.value = (activeDeckIdx.value + delta + deckModes.length) % deckModes.length
+  const len = deckModes.value.length || 1
+  activeDeckIdx.value = (activeDeckIdx.value + delta + len) % len
 }
 
 function selectDeck(idx: number) {
@@ -590,12 +637,21 @@ function jumpFromSlice(row: BreakdownRow) {
 
 const kpiCards = computed(() => {
   const s = stats.value || {}
+  const fifthCard = hasGmp.value
+    ? { label: 'GMP 台账', value: animNums.gmpTotal.toLocaleString(), sub: `供应商电脑 ${s.gmp?.vendor_count || 0} 台`, badge: 'GMP', to: '/gmp' }
+    : {
+        label: '业务台账',
+        value: `${ledgerSummary.value.length} 模块`,
+        sub: `累计 ${ledgerTotalRecords.value.toLocaleString()} 条业务记录`,
+        badge: 'MOD',
+        to: ledgerSummary.value[0]?.route || '/modules',
+      }
   return [
     { label: '资产总数', value: animNums.total.toLocaleString(), sub: `本月新增 ${s.month_new_assets || 0} 台`, badge: 'ALL', to: '/assets' },
     { label: '已领用 / 借用', value: `${animNums.checkedOut} / ${animNums.loaned}`, sub: `在用占比 ${activeRate.value}%`, badge: `${activeRate.value}%`, to: '/assets?status=已领用' },
     { label: '在库可用', value: animNums.inStock.toLocaleString(), sub: '可随时领用或借出', badge: 'READY', to: '/assets?status=在库' },
     { label: '维修中', value: `${animNums.repairing}`, sub: '点击查看维修记录', badge: 'OPS', to: '/assets?tab=maintenance' },
-    { label: 'GMP 台账', value: animNums.gmpTotal.toLocaleString(), sub: `供应商电脑 ${s.gmp?.vendor_count || 0} 台`, badge: 'GMP', to: '/gmp' },
+    fifthCard,
     { label: '资产总原值', value: `¥${animNums.totalCost.toLocaleString()}`, sub: `在职员工 ${s.employee_active || s.employee_total || 0} 人`, badge: 'VALUE', to: '/system/reports' },
   ]
 })
@@ -797,6 +853,7 @@ onBeforeUnmount(() => {
   user-select: none;
   white-space: nowrap;
 }
+
 .deck-header {
   position: relative;
   z-index: 1;
@@ -1658,4 +1715,66 @@ onBeforeUnmount(() => {
 .comp-fill.success { background: var(--success); }
 .comp-fill.warn { background: var(--warn); }
 .comp-fill.danger { background: var(--danger); }
+
+.ledger-empty-box {
+  padding: 28px 16px;
+  text-align: center;
+  border: 1px dashed var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.ledger-empty-hint {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ledger-empty-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.ledger-sum-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ledger-sum-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.ledger-sum-row:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+.ledger-sum-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ledger-sum-name {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ledger-sum-cnt {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.ledger-sum-go {
+  font-size: 12px;
+  color: var(--muted);
+}
 </style>
