@@ -1,3 +1,5 @@
+import { getAuthToken, resolveApiUrl } from '@/utils/appRuntime'
+
 export interface ApiUser {
   uid?: number
   id?: number
@@ -27,9 +29,15 @@ export interface LedgerModule {
 }
 
 export async function api<T = any>(url: string, opts: RequestInit = {}): Promise<T> {
-  const res = await fetch(url, {
+  const token = getAuthToken()
+  const headers = new Headers(opts.headers || {})
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+  const res = await fetch(resolveApiUrl(url), {
     credentials: 'include',
     ...opts,
+    headers,
   })
   const ct = res.headers.get('content-type') || ''
   const data = ct.includes('application/json') ? await res.json() : await res.text()
