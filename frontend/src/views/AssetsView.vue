@@ -68,7 +68,7 @@
     </ExcelLedgerGrid>
 
     <!-- Endfield Tactical Slide-Over Create Asset Drawer -->
-    <n-drawer v-model:show="showAdd" :width="560" placement="right" class="ef-asset-drawer">
+    <n-drawer v-model:show="showAdd" :width="createDrawerW" placement="right" class="ef-asset-drawer">
       <div class="ef-drawer-shell">
         <div class="ef-drawer-prism" />
         <header class="ef-drawer-head ef-stripes">
@@ -184,6 +184,34 @@
                   :placeholder="`输入${f.label}`"
                   @update:value="(v) => setFormVal(f, v)"
                 />
+                <div v-else-if="f.key === 'asset_tag' || f.key === 'serial_number'" class="scan-field-row">
+                  <n-input
+                    :input-props="{
+                      id: `af-${f.key}`,
+                      type: 'text',
+                      required: f.key === 'asset_tag',
+                      autocorrect: 'off',
+                      autocapitalize: 'none',
+                      spellcheck: 'false',
+                    }"
+                    size="small"
+                    :value="getFormVal(f)"
+                    :placeholder="fieldPlaceholder(f)"
+                    @update:value="(v) => setFormVal(f, v)"
+                  />
+                  <button
+                    type="button"
+                    class="quick-dict-btn"
+                    :title="`扫码录入${f.label}`"
+                    :aria-label="`扫码录入${f.label}`"
+                    @click="scanIntoField(f)"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="square" aria-hidden="true">
+                      <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" />
+                      <path d="M7 12h10" />
+                    </svg>
+                  </button>
+                </div>
                 <n-input
                   v-else
                   :input-props="{
@@ -220,14 +248,14 @@
     </n-drawer>
 
     <!-- Quick Option Dictionary Drawer (GLPI / Snipe-IT style) -->
-    <n-drawer v-model:show="showDictDrawer" :width="640" placement="right">
+    <n-drawer v-model:show="showDictDrawer" :width="dictDrawerW" placement="right">
       <n-drawer-content title="选项字典管理（品牌 / 分类 / 位置 / 部门）" closable :native-scrollbar="true">
         <OptionDictPanel scope="asset" @updated="load" />
       </n-drawer-content>
     </n-drawer>
 
     <!-- Endfield Slide-Over Checkout Drawer (Replaces window.prompt) -->
-    <n-drawer v-model:show="showCheckoutDrawer" :width="440" placement="right">
+    <n-drawer v-model:show="showCheckoutDrawer" :width="checkoutDrawerW" placement="right">
       <div class="ef-drawer-shell">
         <div class="ef-drawer-prism" />
         <header class="ef-drawer-head ef-stripes">
@@ -294,7 +322,14 @@ import ExcelLedgerGrid, { type GridColumn } from '@/components/ExcelLedgerGrid.v
 import OptionDictPanel from '@/components/OptionDictPanel.vue'
 import AssetOpsTab from '@/components/AssetOpsTab.vue'
 import { api, jsonPost, jsonPut } from '@/api/client'
+import { useMobile } from '@/composables/useMobile'
+import { requestScan } from '@/composables/useScanner'
 import { useAppStore } from '@/stores/app'
+
+const { drawerWidth } = useMobile()
+const createDrawerW = drawerWidth(560)
+const dictDrawerW = drawerWidth(640)
+const checkoutDrawerW = drawerWidth(440)
 
 const route = useRoute()
 const router = useRouter()
@@ -926,6 +961,14 @@ function onOpsChanged() {
   load()
 }
 
+async function scanIntoField(f: any) {
+  const code = await requestScan({
+    title: `扫码录入${f.label}`,
+    placeholder: `扫入或输入${f.label}...`,
+  })
+  if (code) setFormVal(f, code)
+}
+
 function syncFromRoute() {
   const t = String(route.query.tab || '')
   if (t === 'maintenance') {
@@ -939,6 +982,12 @@ function syncFromRoute() {
   }
   if (typeof route.query.q === 'string') {
     query.value = route.query.q
+  }
+  const newTag = typeof route.query.new_tag === 'string' ? route.query.new_tag.trim() : ''
+  if (newTag && store.canWrite) {
+    openCreate()
+    form.asset_tag = newTag
+    router.replace({ path: '/assets' })
   }
 }
 
@@ -1430,6 +1479,44 @@ onMounted(() => {
   font-size: 11px;
   cursor: pointer;
   padding: 0;
+}
+
+.scan-field-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+}
+.scan-field-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 768px) {
+  .asset-hub {
+    --excel-shell-h: auto;
+  }
+  .hub-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 5px 6px;
+  }
+  .hub-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .hub-tab {
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+  .ef-drawer-foot {
+    flex-wrap: wrap;
+    padding-bottom: max(12px, var(--ef-safe-bottom, 0px));
+  }
 }
 
 @media (max-width: 600px) {

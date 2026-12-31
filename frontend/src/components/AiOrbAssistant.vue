@@ -802,4 +802,16 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--border);
   background: var(--bg-subtle);
 }
+
+@media (max-width: 768px) {
+  .ai-drawer {
+    left: max(10px, var(--ef-safe-left, 0px)) !important;
+    right: max(10px, var(--ef-safe-right, 0px)) !important;
+    top: auto !important;
+    bottom: calc(var(--ef-mobile-bottom-h, 58px) + var(--ef-safe-bottom, 0px) + 10px) !important;
+    width: auto;
+    height: min(68dvh, 480px);
+    transform-origin: center bottom;
+  }
+}
 </style>
