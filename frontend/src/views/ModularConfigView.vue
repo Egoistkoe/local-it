@@ -803,7 +803,7 @@ onMounted(async () => {
 }
 .mod-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
   gap: 12px;
 }
 .mod-card {
@@ -1034,7 +1034,7 @@ onMounted(async () => {
 
 .field-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 292px), 1fr));
   gap: 10px;
 }
 .field-card {
@@ -1082,6 +1082,15 @@ onMounted(async () => {
 }
 .field-card:hover .field-hover-ops {
   opacity: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 768px) {
+  .field-hover-ops {
+    opacity: 1;
+  }
+  .mini-op {
+    min-height: 28px;
+    padding: 0 7px;
+  }
 }
 .mini-op {
   height: 22px;

@@ -797,7 +797,6 @@ onBeforeUnmount(() => {
   user-select: none;
   white-space: nowrap;
 }
-
 .deck-header {
   position: relative;
   z-index: 1;
@@ -1295,7 +1294,43 @@ onBeforeUnmount(() => {
   margin-bottom: 18px;
 }
 @media (max-width: 960px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 540px) { .kpi-grid { grid-template-columns: 1fr; } }
+@media (max-width: 540px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .kpi-card {
+    padding: 12px 12px;
+  }
+  .kpi-val {
+    font-size: 22px;
+  }
+  .kpi-lbl {
+    font-size: 12px;
+  }
+  .kpi-sub {
+    font-size: 11px;
+  }
+  .deck-segments {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+  }
+  .radar-frame {
+    width: 192px;
+    height: 192px;
+  }
+  .radar-value {
+    font-size: 26px;
+  }
+  .panel-box {
+    padding: 12px 13px;
+  }
+}
+@media (max-width: 340px) {
+  .kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
 
 .kpi-card {
   text-align: left;
