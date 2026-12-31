@@ -15,7 +15,7 @@
         <div class="tier-head">
           <span class="tier-num mono">01</span>
           <span class="tier-title">侧边栏一级核心模块</span>
-          <span class="tier-sub">独立一级导航 · 仅锁定 5 个核心骨架（固资号/SN 双锚点 + 状态/领用人/部门流转引擎），其余所有属性均可自由增删</span>
+          <span class="tier-sub">唯一内置核心 · 仅锁定 4 个核心骨架（固资号/SN 双锚点 + 状态/领用人流转引擎），其余所有属性（含部门）均可自由增删</span>
         </div>
         <div class="mod-grid">
           <div
@@ -45,7 +45,7 @@
         <div class="tier-head">
           <span class="tier-num mono">02</span>
           <span class="tier-title">「业务台账」下属子模块</span>
-          <span class="tier-sub">挂载于侧边栏「业务台账」分类下 · 支持固资号 / SN 自动带出主资产，并可挂载实时引用列 (VLOOKUP)</span>
+          <span class="tier-sub">全部支持自由新增与删除 · 新建台账自动绑定「固资号 + SN」双核心锚点，支持一键带出主资产、快速导入与实时引用列 (VLOOKUP)</span>
         </div>
         <div class="mod-grid">
           <div
@@ -118,7 +118,7 @@
                   <span class="field-label truncate">{{ f.label }}</span>
                   <span v-if="f.is_ref || String(f.key).startsWith('ref:')" class="ref-pill" title="实时引用自主资产台账，随主资产同步变更">实时引用</span>
                   <span v-else-if="f.locked && f.lock_role === 'anchor'" class="lock-pill anchor" title="跨表双键锚定核心字段（固资号 / SN），禁止物理删除">🔒 锚点</span>
-                  <span v-else-if="f.locked" class="lock-pill" title="流转引擎字段（状态 / 领用人 / 部门），禁止物理删除">🔒 流程引擎</span>
+                  <span v-else-if="f.locked" class="lock-pill" title="流转引擎字段（状态 / 领用人），禁止物理删除">🔒 流程引擎</span>
                 </div>
                 <div class="field-meta mono truncate">{{ typeLabel(f.field_type || f.type) }} · {{ f.key }}</div>
                 <div v-if="Array.isArray(f.categories) && f.categories.length" class="field-cat-row">
@@ -321,7 +321,7 @@ const store = useAppStore()
 const msg = useMessage()
 const dialog = useDialog()
 
-const activeScope = ref('gmp')
+const activeScope = ref('asset')
 const layoutItems = ref<any[]>([])
 const customFields = ref<any[]>([])
 const loading = ref(false)
@@ -756,7 +756,7 @@ function deleteModule(m: LedgerModule) {
         msg.success(`已删除「${m.name}」`)
         await store.loadModules()
         if (activeScope.value === m.module_key) {
-          activeScope.value = businessModules.value[0]?.module_key || 'gmp'
+          activeScope.value = businessModules.value[0]?.module_key || 'asset'
         }
         await loadScope()
       } catch (e: any) { msg.error(e.message) }
@@ -766,7 +766,9 @@ function deleteModule(m: LedgerModule) {
 
 onMounted(async () => {
   await store.loadModules()
-  if (!businessModules.value.some((m) => m.module_key === activeScope.value) && businessModules.value.length) {
+  if (subLedgerModules.value.length) {
+    activeScope.value = subLedgerModules.value[0].module_key
+  } else if (!businessModules.value.some((m) => m.module_key === activeScope.value) && businessModules.value.length) {
     activeScope.value = businessModules.value[0].module_key
   }
   await loadScope()

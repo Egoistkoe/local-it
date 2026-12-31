@@ -50,7 +50,7 @@
 
         <form id="create-dyn-form" class="ef-drawer-body" @submit.prevent="submitCreate">
           <div class="ef-cell">
-            <label class="ef-lbl">编号 / 固资号（支持搜总资产固资号 / SN，也可手输或扫码）<span class="req-star">*</span></label>
+            <label class="ef-lbl">固资号 / 编号（核心锚点 1 · 支持搜总资产固资号 / SN，也可手输或扫码）<span class="req-star">*</span></label>
             <div class="lookup-row">
               <n-select
                 :value="dynForm.asset_tag || null"
@@ -87,8 +87,26 @@
                 已自动带出：{{ lastFilledLabels.join('、') }}
               </div>
             </div>
-            <div v-else-if="dynForm.asset_tag" class="anchor-miss">
+            <div v-else-if="dynForm.asset_tag || dynForm.serial_number" class="anchor-miss">
               未匹配到总资产，将以弱锚定独立入账（后续总资产补录后自动关联）
+            </div>
+          </div>
+
+          <div class="ef-cell">
+            <label class="ef-lbl">序列号 (SN · 核心锚点 2 · 失焦自动反查固资号与主资产)</label>
+            <div class="lookup-row">
+              <n-input
+                v-model:value="dynForm.serial_number"
+                size="small"
+                placeholder="输入或扫入 SN，自动匹配主资产固资号..."
+                @blur="lookupMasterAsset(false)"
+              />
+              <button type="button" class="lookup-scan-btn" title="扫码填入 SN" aria-label="扫码填入序列号" @click="scanAnchorCode">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="square" aria-hidden="true">
+                  <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" />
+                  <path d="M7 12h10" />
+                </svg>
+              </button>
             </div>
           </div>
 
@@ -187,8 +205,9 @@ const anchorSearching = ref(false)
 const lookingUp = ref(false)
 const resolvedAnchor = ref<Record<string, any> | null>(null)
 const lastFilledLabels = ref<string[]>([])
-const dynForm = reactive<{ asset_tag: string; custom_fields: Record<string, string> }>({
+const dynForm = reactive<{ asset_tag: string; serial_number: string; custom_fields: Record<string, string> }>({
   asset_tag: '',
+  serial_number: '',
   custom_fields: {},
 })
 
@@ -200,7 +219,7 @@ const refLayoutCols = computed(() =>
 
 const customCols = computed(() =>
   layoutCols.value
-    .filter((c) => c.key !== 'asset_tag' && !c.is_ref && !String(c.key || '').startsWith('ref:'))
+    .filter((c) => c.key !== 'asset_tag' && c.key !== 'serial_number' && !c.is_ref && !String(c.key || '').startsWith('ref:'))
     .map((c) => ({
       ...c,
       field_key: c.field_key || String(c.key || '').replace(/^cf:/, ''),
@@ -242,6 +261,8 @@ async function searchAnchorAssets(kw = '') {
 }
 
 function findSnInputVal(): string {
+  const direct = String(dynForm.serial_number || '').trim()
+  if (direct) return direct
   for (const c of customCols.value) {
     if (isSnCol(c)) {
       const v = String(dynForm.custom_fields[c.field_key] || '').trim()
@@ -258,6 +279,10 @@ function applyMasterToDyn(asset: Record<string, any>, overwrite = false) {
   if (asset.asset_tag && (overwrite || !String(dynForm.asset_tag || '').trim())) {
     dynForm.asset_tag = String(asset.asset_tag)
     filled.push('固资号')
+  }
+  if (asset.serial_number && (overwrite || !String(dynForm.serial_number || '').trim())) {
+    dynForm.serial_number = String(asset.serial_number)
+    filled.push('序列号(SN)')
   }
   for (const c of customCols.value) {
     const candidate = String(
@@ -317,9 +342,16 @@ function openAnchor(asset: Record<string, any>) {
 }
 
 const columns = computed<GridColumn[]>(() => {
-  const cols: GridColumn[] = [{ field: 'asset_tag', title: '编号 / 固资号', width: 155, fixed: 'left' }]
+  const tagColDef = layoutCols.value.find((c) => c.key === 'asset_tag')
+  const snColDef = layoutCols.value.find((c) => c.key === 'serial_number')
+  const cols: GridColumn[] = [
+    { field: 'asset_tag', title: tagColDef?.label || '固资号 / 编号', width: 155, fixed: 'left' },
+  ]
+  if (!snColDef || snColDef.visible !== false) {
+    cols.push({ field: 'serial_number', title: snColDef?.label || '序列号 (SN)', width: 145 })
+  }
   for (const c of layoutCols.value) {
-    if (c.key === 'asset_tag' || c.visible === false) continue
+    if (c.key === 'asset_tag' || c.key === 'serial_number' || c.visible === false) continue
     const isRef = c.is_ref || String(c.key || '').startsWith('ref:')
     if (isRef) {
       const rk = c.ref_key || String(c.key || '').replace(/^ref:/, '')
@@ -347,6 +379,7 @@ const flatRows = computed(() =>
     const out: Record<string, any> = {
       id: r.id,
       asset_tag: r.asset_tag,
+      serial_number: r.serial_number || '',
       linked_asset: r.linked_asset || null,
       ...(r.custom_fields || {}),
     }
@@ -375,10 +408,14 @@ async function load() {
 async function saveDynRow(row: any, fields: string[] = []) {
   const cf: Record<string, any> = {}
   for (const [k, v] of Object.entries(row)) {
-    if (k === 'id' || k === 'asset_tag' || k === 'linked_asset' || k.startsWith('_') || k.startsWith('ref__')) continue
+    if (k === 'id' || k === 'asset_tag' || k === 'serial_number' || k === 'linked_asset' || k.startsWith('_') || k.startsWith('ref__')) continue
     cf[k] = v == null ? '' : String(v)
   }
-  await jsonPut(`/api/ledgers/${modKey.value}/records/${row.id}`, { asset_tag: row.asset_tag, custom_fields: cf })
+  await jsonPut(`/api/ledgers/${modKey.value}/records/${row.id}`, {
+    asset_tag: row.asset_tag,
+    serial_number: row.serial_number || '',
+    custom_fields: cf,
+  })
   if (fields.some((f) => f === 'asset_tag' || f === 'serial_number' || f === 'sn')) {
     load()
   }
@@ -396,6 +433,7 @@ function openCreate() {
   resolvedAnchor.value = null
   lastFilledLabels.value = []
   dynForm.asset_tag = ''
+  dynForm.serial_number = ''
   dynForm.custom_fields = {}
   searchAnchorAssets('')
   showCreate.value = true
@@ -403,11 +441,13 @@ function openCreate() {
 
 async function submitCreate() {
   const tag = String(dynForm.asset_tag || '').trim()
-  if (!tag) return msg.warning('编号 / 固资号不能为空')
+  const sn = String(dynForm.serial_number || '').trim()
+  if (!tag && !sn) return msg.warning('固资号 / 编号与 SN 至少填写一项')
   submitting.value = true
   try {
     await jsonPost(`/api/ledgers/${modKey.value}/records`, {
       asset_tag: tag,
+      serial_number: sn,
       custom_fields: { ...dynForm.custom_fields },
     })
     showCreate.value = false
