@@ -1,38 +1,19 @@
-import io
-import json
-import re
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, Query
 
-from app.ai import execute_pending_action, run_chat, test_llm
-from app.auth import (
-    COOKIE_NAME, ROLE_LABELS, SESSION_TTL, create_session_token,
-    get_current_user, hash_password, login_limiter, require_roles, verify_password,
-)
-from app.config import (
-    BRAND_DIR, REPORTS_DIR, load_ai_config, load_brand_config, load_layouts, load_ldap_config,
-    mask_ai_config, mask_ldap_config, save_ai_config, save_brand_config, save_layouts, save_ldap_config,
-)
-from app.db import compute_diff, execute, query_all, query_one, quote_ident, write_log
-from app.gmp_reports import (
-    GMP_FIELD_DEFS, WRITABLE_FIELDS, active_gmp_fields, existing_columns,
-    export_gmp_excel, generate_gmp_template, get_gmp_stats, import_gmp_file,
-)
-from app.ldap_auth import authenticate_ldap, sync_ldap_employees, test_ldap_connection
-from app.reports import generate_import_template, generate_report, get_overview_stats, import_assets_file
-from app.schemas import *
+from app.auth import get_current_user, require_roles
+from app.db import query_all, query_one
+from app.schemas import LoanBody, MaintenanceBody, MaintenanceUpdateBody
 from app.services import (
-    ASSET_LABELS, GMP_LABELS, _attach_custom_fields, _brand_response, _count_field_usage,
-    _default_layout_items, _get_cf_defs, _get_module, _merged_labels, _module_table, _require_module,
+    op_create_loan, op_create_maintenance, op_delete_loan, op_delete_maintenance,
+    op_recover_asset, op_return_loan, op_scrap_asset, op_update_maintenance,
 )
 
 router = APIRouter()
 
 @router.get("/api/maintenance")
-async def list_maintenance(
+def list_maintenance(
     q: str = Query(default=""),
     status: str = Query(default=""),
     _: Dict[str, Any] = Depends(get_current_user),
@@ -73,86 +54,24 @@ async def list_maintenance(
 
 
 @router.post("/api/maintenance")
-async def create_maintenance(body: MaintenanceBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    tag = body.asset_tag.strip()
-    if not tag or not body.issue_desc.strip():
-        raise HTTPException(status_code=400, detail="资产编号与故障描述不能为空")
-    asset = query_one("SELECT id, status FROM assets WHERE asset_tag=%s", (tag,))
-    if not asset:
-        raise HTTPException(status_code=404, detail=f"未找到已登记设备「{tag}」，请先在资产台账中入库")
-    if asset.get("status") == "已报废":
-        raise HTTPException(status_code=400, detail=f"设备「{tag}」已报废，无法登记送修")
-    active_mt = query_one(
-        "SELECT id FROM maintenance_tickets WHERE asset_tag=%s AND status IN ('待处理','维修中') LIMIT 1",
-        (tag,),
+def create_maintenance(body: MaintenanceBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    return op_create_maintenance(
+        body.asset_tag, body.issue_desc, body.vendor, body.cost, body.status, body.notes, user["username"]
     )
-    if active_mt:
-        raise HTTPException(status_code=400, detail=f"设备「{tag}」已有未完结的维修工单，请勿重复登记")
-    mid = execute(
-        """
-        INSERT INTO maintenance_tickets (asset_tag, issue_desc, vendor, cost, status, reported_by, notes)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-        """,
-        (tag, body.issue_desc.strip(), body.vendor.strip(), float(body.cost or 0), body.status.strip() or "维修中", user["username"], body.notes.strip()),
-    )
-    if body.status.strip() in ("待处理", "维修中"):
-        execute("UPDATE assets SET status='维修中', updated_by=%s WHERE id=%s", (user["username"], asset["id"]))
-    write_log(mid, tag, "登记维修", user["username"], scope="asset", note=f"{body.issue_desc.strip()}（状态：{body.status.strip()}）")
-    return query_one("SELECT * FROM maintenance_tickets WHERE id=%s", (mid,))
 
 
 @router.put("/api/maintenance/{ticket_id}")
-async def update_maintenance(ticket_id: int, body: MaintenanceUpdateBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    old = query_one("SELECT * FROM maintenance_tickets WHERE id=%s", (ticket_id,))
-    if not old:
-        raise HTTPException(status_code=404, detail="维修记录不存在")
-    new_cost = old["cost"] if body.cost is None else float(body.cost)
-    new_vendor = old["vendor"] if body.vendor is None else body.vendor.strip()
-    new_notes = old["notes"] if body.notes is None else body.notes.strip()
-    st = body.status.strip()
-    done_sql = ", completed_at=NOW()" if st in ("已完成", "无法修复") else ""
-    execute(
-        f"UPDATE maintenance_tickets SET status=%s, cost=%s, vendor=%s, notes=%s{done_sql} WHERE id=%s",
-        (st, new_cost, new_vendor, new_notes, ticket_id),
-    )
-    try:
-        asset = query_one("SELECT id FROM assets WHERE asset_tag=%s", (old["asset_tag"],))
-        if asset:
-            if st == "已完成":
-                execute("UPDATE assets SET status='在库', updated_by=%s WHERE id=%s", (user["username"], asset["id"]))
-            elif st == "无法修复":
-                execute("UPDATE assets SET status='已报废', employee_name='', updated_by=%s WHERE id=%s", (user["username"], asset["id"]))
-    except Exception:
-        pass
-    write_log(ticket_id, old["asset_tag"], "维修更新", user["username"], scope="asset", note=f"{old['status']} → {st}（费用 ¥{new_cost:.2f}）")
-    return query_one("SELECT * FROM maintenance_tickets WHERE id=%s", (ticket_id,))
+def update_maintenance(ticket_id: int, body: MaintenanceUpdateBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    return op_update_maintenance(ticket_id, body.status, body.cost, body.vendor, body.notes, user["username"])
 
 
 @router.delete("/api/maintenance/{ticket_id}")
-async def delete_maintenance(ticket_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
-    old = query_one("SELECT * FROM maintenance_tickets WHERE id=%s", (ticket_id,))
-    if not old:
-        raise HTTPException(status_code=404, detail="维修记录不存在")
-    execute("DELETE FROM maintenance_tickets WHERE id=%s", (ticket_id,))
-    if old.get("status") in ("待处理", "维修中"):
-        try:
-            other = query_one(
-                "SELECT id FROM maintenance_tickets WHERE asset_tag=%s AND status IN ('待处理','维修中') LIMIT 1",
-                (old["asset_tag"],),
-            )
-            if not other:
-                execute(
-                    "UPDATE assets SET status='在库', updated_by=%s WHERE asset_tag=%s AND status='维修中'",
-                    (user["username"], old["asset_tag"]),
-                )
-        except Exception:
-            pass
-    write_log(ticket_id, old["asset_tag"], "删除维修记录", user["username"], scope="asset", note=old["issue_desc"][:120])
-    return {"ok": True}
+def delete_maintenance(ticket_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
+    return op_delete_maintenance(ticket_id, user["username"])
 
 
 @router.get("/api/loans")
-async def list_loans(
+def list_loans(
     q: str = Query(default=""),
     status: str = Query(default=""),
     _: Dict[str, Any] = Depends(get_current_user),
@@ -191,75 +110,24 @@ async def list_loans(
 
 
 @router.post("/api/loans")
-async def create_loan(body: LoanBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    tag = body.asset_tag.strip()
-    borrower = body.borrower.strip()
-    if not tag or not borrower:
-        raise HTTPException(status_code=400, detail="资产编号与借用人不能为空")
-    asset = query_one("SELECT id, status FROM assets WHERE asset_tag=%s", (tag,))
-    if not asset:
-        raise HTTPException(status_code=404, detail=f"未找到已登记设备「{tag}」，请先在资产台账中入库")
-    if asset.get("status") != "在库":
-        raise HTTPException(status_code=400, detail=f"设备「{tag}」当前状态为「{asset.get('status')}」，仅「在库」设备可借出")
-    active_loan = query_one("SELECT id FROM loan_records WHERE asset_tag=%s AND status='借用中' LIMIT 1", (tag,))
-    if active_loan:
-        raise HTTPException(status_code=400, detail=f"设备「{tag}」正在借用中，请勿重复借出")
-    due = body.expected_return_date.strip()[:10] if body.expected_return_date else None
-    lid = execute(
-        """
-        INSERT INTO loan_records (asset_tag, borrower, department, expected_return_date, status, operator, note)
-        VALUES (%s, %s, %s, %s, '借用中', %s, %s)
-        """,
-        (tag, borrower, body.department.strip(), due or None, user["username"], body.note.strip()),
+def create_loan(body: LoanBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    return op_create_loan(
+        body.asset_tag, body.borrower, body.department, body.expected_return_date, body.note, user["username"]
     )
-    execute(
-        "UPDATE assets SET status='借用中', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
-        (borrower, body.department.strip(), user["username"], asset["id"]),
-    )
-    write_log(lid, tag, "借用登记", user["username"], borrower, scope="asset", note=f"预计归还：{due or '未设定'} {body.note.strip()}".strip())
-    return query_one("SELECT * FROM loan_records WHERE id=%s", (lid,))
 
 
 @router.post("/api/loans/{loan_id}/return")
-async def return_loan(loan_id: int, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    old = query_one("SELECT * FROM loan_records WHERE id=%s", (loan_id,))
-    if not old:
-        raise HTTPException(status_code=404, detail="借用记录不存在")
-    if old.get("status") == "已归还":
-        return old
-    execute("UPDATE loan_records SET status='已归还', actual_return_at=NOW() WHERE id=%s", (loan_id,))
-    try:
-        asset = query_one("SELECT id FROM assets WHERE asset_tag=%s", (old["asset_tag"],))
-        if asset:
-            execute("UPDATE assets SET status='在库', employee_name='', last_checkin_at=NOW(), updated_by=%s WHERE id=%s", (user["username"], asset["id"]))
-    except Exception:
-        pass
-    write_log(loan_id, old["asset_tag"], "借用归还", user["username"], old["borrower"], scope="asset", note="已归还入库")
-    return query_one("SELECT * FROM loan_records WHERE id=%s", (loan_id,))
+def return_loan(loan_id: int, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    return op_return_loan(loan_id, user["username"])
 
 
 @router.delete("/api/loans/{loan_id}")
-async def delete_loan(loan_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
-    old = query_one("SELECT * FROM loan_records WHERE id=%s", (loan_id,))
-    if not old:
-        raise HTTPException(status_code=404, detail="借用记录不存在")
-    execute("DELETE FROM loan_records WHERE id=%s", (loan_id,))
-    if old.get("status") == "借用中":
-        try:
-            other = query_one("SELECT id FROM loan_records WHERE asset_tag=%s AND status='借用中' LIMIT 1", (old["asset_tag"],))
-            if not other:
-                execute(
-                    "UPDATE assets SET status='在库', employee_name='', updated_by=%s WHERE asset_tag=%s AND status IN ('借用中','已领用')",
-                    (user["username"], old["asset_tag"]),
-                )
-        except Exception:
-            pass
-    write_log(loan_id, old["asset_tag"], "删除借用记录", user["username"], old["borrower"], scope="asset")
-    return {"ok": True}
+def delete_loan(loan_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
+    return op_delete_loan(loan_id, user["username"])
 
 
 @router.get("/api/recycle")
-async def list_recycle(_: Dict[str, Any] = Depends(get_current_user)):
+def list_recycle(_: Dict[str, Any] = Depends(get_current_user)):
     from app.reports import _table_exists
     if not _table_exists("assets"):
         return {"items": [], "count": 0}
@@ -268,26 +136,10 @@ async def list_recycle(_: Dict[str, Any] = Depends(get_current_user)):
 
 
 @router.post("/api/recycle/{asset_id}/recover")
-async def recover_recycle(asset_id: int, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    old = query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
-    if not old:
-        raise HTTPException(status_code=404, detail="资产不存在")
-    if old.get("status") == "在库":
-        return {"ok": True, "already": True}
-    execute("UPDATE assets SET status='在库', employee_name='', last_checkin_at=NOW(), updated_by=%s WHERE id=%s", (user["username"], asset_id))
-    write_log(asset_id, old["asset_tag"], "回收至在库", user["username"], old.get("employee_name", ""), scope="asset", note="从待回收池恢复在库")
-    return {"ok": True}
+def recover_recycle(asset_id: int, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    return op_recover_asset(asset_id, user["username"])
 
 
 @router.post("/api/recycle/{asset_id}/scrap")
-async def scrap_recycle(asset_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
-    old = query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
-    if not old:
-        raise HTTPException(status_code=404, detail="资产不存在")
-    execute("UPDATE assets SET status='已报废', employee_name='', updated_by=%s WHERE id=%s", (user["username"], asset_id))
-    try:
-        execute("UPDATE loan_records SET status='已归还', actual_return_at=NOW() WHERE asset_tag=%s AND status='借用中'", (old["asset_tag"],))
-    except Exception:
-        pass
-    write_log(asset_id, old["asset_tag"], "转为报废", user["username"], old.get("employee_name", ""), scope="asset", note="资产标记为已报废")
-    return {"ok": True}
+def scrap_recycle(asset_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
+    return op_scrap_asset(asset_id, user["username"])

@@ -1,41 +1,54 @@
-import io
-import json
-import re
-from pathlib import Path
+import ipaddress
+import os
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from app.ai import execute_pending_action, run_chat, test_llm
 from app.auth import (
-    COOKIE_NAME, ROLE_LABELS, SESSION_TTL, create_session_token,
-    get_current_user, hash_password, login_limiter, require_roles, verify_password,
+    COOKIE_NAME, ROLE_LABELS, SESSION_TTL, create_session_token, decode_session_token,
+    extract_bearer_token, get_current_user, hash_password, login_limiter, require_roles, verify_password,
 )
-from app.config import (
-    BRAND_DIR, REPORTS_DIR, load_ai_config, load_brand_config, load_layouts, load_ldap_config,
-    mask_ai_config, mask_ldap_config, save_ai_config, save_brand_config, save_layouts, save_ldap_config,
-)
-from app.db import compute_diff, execute, query_all, query_one, quote_ident, write_log
-from app.gmp_reports import (
-    GMP_FIELD_DEFS, WRITABLE_FIELDS, active_gmp_fields, existing_columns,
-    export_gmp_excel, generate_gmp_template, get_gmp_stats, import_gmp_file,
-)
-from app.ldap_auth import authenticate_ldap, sync_ldap_employees, test_ldap_connection
-from app.reports import generate_import_template, generate_report, get_overview_stats, import_assets_file
-from app.schemas import *
-from app.services import (
-    ASSET_LABELS, GMP_LABELS, _attach_custom_fields, _brand_response, _count_field_usage,
-    _default_layout_items, _get_cf_defs, _get_module, _merged_labels, _module_table, _require_module,
-)
+from app.config import load_ldap_config
+from app.db import execute, query_all, query_one, write_log
+from app.ldap_auth import authenticate_ldap
+from app.schemas import AdminResetPwdBody, AdminUserCreateBody, AdminUserUpdateBody, LoginBody, PasswordBody
 
 router = APIRouter()
 
+
+def _is_trusted_proxy(peer_ip: str) -> bool:
+    raw = (os.getenv("TRUSTED_PROXIES") or "").strip()
+    if not raw or not peer_ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    for item in raw.split(","):
+        token = item.strip()
+        if not token:
+            continue
+        try:
+            if "/" in token:
+                if addr in ipaddress.ip_network(token, strict=False):
+                    return True
+            else:
+                if addr == ipaddress.ip_address(token):
+                    return True
+        except ValueError:
+            continue
+    return False
+
+
 def _client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
-    return (request.client.host if request.client else "unknown") or "unknown"
+    peer = (request.client.host if request.client else "") or ""
+    if peer and _is_trusted_proxy(peer):
+        xff = request.headers.get("x-forwarded-for")
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first
+    return peer or "unknown"
 
 
 @router.post("/api/auth/login")
@@ -102,7 +115,14 @@ def login(body: LoginBody, request: Request, response: Response):
 
 
 @router.post("/api/auth/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    token = request.cookies.get(COOKIE_NAME) or extract_bearer_token(request.headers.get("authorization"))
+    payload = decode_session_token(token)
+    if payload and payload.get("uid"):
+        try:
+            execute("UPDATE admin_users SET token_version = token_version + 1 WHERE id=%s", (payload["uid"],))
+        except Exception:
+            pass
     response.delete_cookie(COOKIE_NAME)
     return {"ok": True}
 
@@ -130,12 +150,12 @@ def change_password(body: PasswordBody, response: Response, user: Dict[str, Any]
 
 
 @router.get("/api/users")
-async def list_admin_users(_: Dict[str, Any] = Depends(require_roles("admin"))):
+def list_admin_users(_: Dict[str, Any] = Depends(require_roles("admin"))):
     return query_all("SELECT id, username, display_name, role, created_at FROM admin_users ORDER BY id ASC")
 
 
 @router.post("/api/users")
-async def create_admin_user(body: AdminUserCreateBody, operator: Dict[str, Any] = Depends(require_roles("admin"))):
+def create_admin_user(body: AdminUserCreateBody, operator: Dict[str, Any] = Depends(require_roles("admin"))):
     uname = body.username.strip()
     if not uname:
         raise HTTPException(status_code=400, detail="账号名不能为空")
@@ -183,7 +203,7 @@ def reset_admin_user_password(uid: int, body: AdminResetPwdBody, operator: Dict[
 
 
 @router.delete("/api/users/{uid}")
-async def delete_admin_user(uid: int, operator: Dict[str, Any] = Depends(require_roles("admin"))):
+def delete_admin_user(uid: int, operator: Dict[str, Any] = Depends(require_roles("admin"))):
     if uid == operator["uid"]:
         raise HTTPException(status_code=400, detail="不能删除当前正在登录的账号")
     row = query_one("SELECT * FROM admin_users WHERE id=%s", (uid,))

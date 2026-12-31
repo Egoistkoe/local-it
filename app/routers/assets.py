@@ -16,31 +16,27 @@ from app.config import (
     BRAND_DIR, REPORTS_DIR, load_ai_config, load_brand_config, load_layouts, load_ldap_config,
     mask_ai_config, mask_ldap_config, save_ai_config, save_brand_config, save_layouts, save_ldap_config,
 )
-from app.db import compute_diff, execute, query_all, query_one, quote_ident, write_log
-from app.gmp_reports import (
-    GMP_FIELD_DEFS, WRITABLE_FIELDS, active_gmp_fields, existing_columns,
-    export_gmp_excel, generate_gmp_template, get_gmp_stats, import_gmp_file,
-)
-from app.ldap_auth import authenticate_ldap, sync_ldap_employees, test_ldap_connection
-from app.reports import generate_import_template, generate_report, get_overview_stats, import_assets_file
-from app.schemas import *
+from app.db import compute_diff, execute, query_all, query_one, quote_ident, transaction, write_log
+from app.gmp_reports import existing_columns, get_gmp_stats
+from app.reports import get_overview_stats
+from app.schemas import AssetBody, BatchDeleteBody, CheckinBody, CheckoutBody, EmployeeBody
 from app.services import (
-    ASSET_LABELS, GMP_LABELS, _attach_custom_fields, _brand_response, _count_field_usage,
-    _default_layout_items, _get_cf_defs, _get_module, _merged_labels, _module_table, _require_module,
-    active_asset_columns, resolve_master_asset,
+    _attach_custom_fields, _merged_labels, active_asset_columns,
+    op_checkin_asset, op_checkout_asset, op_delete_asset, resolve_master_asset,
+    validate_asset_status_transition, validate_iso_date,
 )
 
 router = APIRouter()
 
 @router.get("/api/stats")
-async def stats(_: Dict[str, Any] = Depends(get_current_user)):
+def stats(_: Dict[str, Any] = Depends(get_current_user)):
     data = get_overview_stats()
     data["gmp"] = get_gmp_stats()
     return data
 
 
 @router.get("/api/assets/lookup")
-async def lookup_asset(
+def lookup_asset(
     asset_tag: str = Query(default=""),
     serial_number: str = Query(default=""),
     q: str = Query(default=""),
@@ -51,7 +47,7 @@ async def lookup_asset(
 
 
 @router.get("/api/assets/model-presets")
-async def asset_model_presets(_: Dict[str, Any] = Depends(get_current_user)):
+def asset_model_presets(_: Dict[str, Any] = Depends(get_current_user)):
     """Return distinct recent model/brand/category profiles for 1-click clone entry."""
     cols = set(existing_columns("assets"))
     rows = query_all("SELECT * FROM assets ORDER BY id DESC LIMIT 200")
@@ -85,7 +81,7 @@ async def asset_model_presets(_: Dict[str, Any] = Depends(get_current_user)):
 
 
 @router.get("/api/assets")
-async def list_assets(
+def list_assets(
     q: str = Query(default=""),
     status: str = Query(default=""),
     category: str = Query(default=""),
@@ -122,7 +118,7 @@ async def list_assets(
 
 
 def _asset_column_values(body: AssetBody, tag: str) -> Dict[str, Any]:
-    p_date = body.purchase_date.strip()[:10] if body.purchase_date else None
+    p_date = validate_iso_date(body.purchase_date, "采购日期")
     return {
         "asset_tag": tag,
         "serial_number": body.serial_number.strip(),
@@ -134,7 +130,7 @@ def _asset_column_values(body: AssetBody, tag: str) -> Dict[str, Any]:
         "employee_name": body.employee_name.strip(),
         "department": body.department.strip(),
         "location": body.location.strip(),
-        "purchase_date": p_date or None,
+        "purchase_date": p_date,
         "purchase_cost": body.purchase_cost,
         "warranty_months": body.warranty_months,
         "specs": body.specs.strip(),
@@ -143,120 +139,93 @@ def _asset_column_values(body: AssetBody, tag: str) -> Dict[str, Any]:
 
 
 @router.post("/api/assets")
-async def create_asset(body: AssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+def create_asset(body: AssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
     tag = body.asset_tag.strip()
     if not tag:
         raise HTTPException(status_code=400, detail="固资号不能为空")
-    if query_one("SELECT id FROM assets WHERE asset_tag=%s", (tag,)):
-        raise HTTPException(status_code=400, detail=f"固资号 {tag} 已存在")
     cf_json = json.dumps(body.custom_fields or {}, ensure_ascii=False)
     active_cols = active_asset_columns()
     val_map = _asset_column_values(body, tag)
+    if val_map["status"] in ("借用中", "维修中"):
+        raise HTTPException(status_code=400, detail="新建资产请先入库为「在库」，再通过借用/维修流程流转")
     insert_cols = active_cols + ["custom_fields_json", "updated_by"]
     insert_vals = [val_map[c] for c in active_cols] + [cf_json, user["username"]]
     col_sql = ", ".join(quote_ident(c) for c in insert_cols)
     ph_sql = ", ".join(["%s"] * len(insert_cols))
-    aid = execute(f"INSERT INTO assets ({col_sql}) VALUES ({ph_sql})", tuple(insert_vals))
-    write_log(aid, tag, "入库", user["username"], body.employee_name.strip(), after_obj=body.model_dump(), scope="asset")
-    return _attach_custom_fields(query_one("SELECT * FROM assets WHERE id=%s", (aid,)))
+    with transaction() as cur:
+        cur.execute("SELECT id FROM assets WHERE asset_tag=%s", (tag,))
+        if cur.fetchone():
+            raise HTTPException(status_code=400, detail=f"固资号 {tag} 已存在")
+        cur.execute(f"INSERT INTO assets ({col_sql}) VALUES ({ph_sql})", tuple(insert_vals))
+        aid = cur.lastrowid
+        write_log(aid, tag, "入库", user["username"], body.employee_name.strip(), after_obj=body.model_dump(), scope="asset", cur=cur)
+        cur.execute("SELECT * FROM assets WHERE id=%s", (aid,))
+        return _attach_custom_fields(cur.fetchone())
 
 
 @router.put("/api/assets/{asset_id}")
-async def update_asset(asset_id: int, body: AssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    old = _attach_custom_fields(query_one("SELECT * FROM assets WHERE id=%s", (asset_id,)))
-    if not old:
-        raise HTTPException(status_code=404, detail="资产不存在")
+def update_asset(asset_id: int, body: AssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
     tag = body.asset_tag.strip()
-    dup = query_one("SELECT id FROM assets WHERE asset_tag=%s AND id<>%s", (tag, asset_id))
-    if dup:
-        raise HTTPException(status_code=400, detail=f"固资号 {tag} 已被其他资产使用")
+    if not tag:
+        raise HTTPException(status_code=400, detail="固资号不能为空")
     cf_json = json.dumps(body.custom_fields or {}, ensure_ascii=False)
     active_cols = active_asset_columns()
     val_map = _asset_column_values(body, tag)
-    set_cols = active_cols + ["custom_fields_json", "updated_by"]
-    set_sql = ", ".join(f"{quote_ident(c)}=%s" for c in set_cols)
-    set_vals = [val_map[c] for c in active_cols] + [cf_json, user["username"], asset_id]
-    execute(f"UPDATE assets SET {set_sql} WHERE id=%s", tuple(set_vals))
-    after = body.model_dump()
-    changes = compute_diff(old, after, _merged_labels("asset"))
-    write_log(asset_id, tag, "编辑", user["username"], body.employee_name.strip(), before_obj=old, after_obj=after, scope="asset", changes=changes)
-    return _attach_custom_fields(query_one("SELECT * FROM assets WHERE id=%s", (asset_id,)))
+    labels = _merged_labels("asset")
+    with transaction() as cur:
+        cur.execute("SELECT * FROM assets WHERE id=%s FOR UPDATE", (asset_id,))
+        old = _attach_custom_fields(cur.fetchone())
+        if not old:
+            raise HTTPException(status_code=404, detail="资产不存在")
+        cur.execute("SELECT id FROM assets WHERE asset_tag=%s AND id<>%s", (tag, asset_id))
+        if cur.fetchone():
+            raise HTTPException(status_code=400, detail=f"固资号 {tag} 已被其他资产使用")
+        val_map["status"] = validate_asset_status_transition(cur, old, val_map["status"])
+        if val_map["status"] in ("在库", "已报废"):
+            val_map["employee_name"] = ""
+        set_cols = active_cols + ["custom_fields_json", "updated_by"]
+        set_sql = ", ".join(f"{quote_ident(c)}=%s" for c in set_cols)
+        if val_map["status"] in ("在库", "已报废"):
+            set_sql += ", employee_id=NULL"
+        set_vals = [val_map[c] for c in active_cols] + [cf_json, user["username"], asset_id]
+        cur.execute(f"UPDATE assets SET {set_sql} WHERE id=%s", tuple(set_vals))
+        after = body.model_dump()
+        after["status"] = val_map["status"]
+        after["employee_name"] = val_map["employee_name"]
+        changes = compute_diff(old, after, labels)
+        write_log(asset_id, tag, "编辑", user["username"], val_map["employee_name"], before_obj=old, after_obj=after, scope="asset", changes=changes, cur=cur)
+        cur.execute("SELECT * FROM assets WHERE id=%s", (asset_id,))
+        return _attach_custom_fields(cur.fetchone())
 
 
 @router.delete("/api/assets/{asset_id}")
-async def delete_asset(asset_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
-    old = query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
-    if not old:
+def delete_asset(asset_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
+    if not op_delete_asset(asset_id, user["username"]):
         raise HTTPException(status_code=404, detail="资产不存在")
-    execute("DELETE FROM assets WHERE id=%s", (asset_id,))
-    write_log(asset_id, old["asset_tag"], "删除", user["username"], old.get("employee_name", ""), before_obj=old, scope="asset")
     return {"ok": True}
 
 
 @router.post("/api/assets/batch-delete")
-async def batch_delete_assets(body: BatchDeleteBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
+def batch_delete_assets(body: BatchDeleteBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
     deleted = 0
     for asset_id in body.ids:
-        old = query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
-        if not old:
-            continue
-        execute("DELETE FROM assets WHERE id=%s", (asset_id,))
-        write_log(asset_id, old["asset_tag"], "删除", user["username"], old.get("employee_name", ""), before_obj=old, scope="asset", note="批量勾选删除")
-        deleted += 1
+        if op_delete_asset(asset_id, user["username"], note="批量勾选删除"):
+            deleted += 1
     return {"ok": True, "deleted": deleted}
 
 
 @router.post("/api/assets/{asset_id}/checkout")
-async def checkout_asset(asset_id: int, body: CheckoutBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    row = query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
-    if not row:
-        raise HTTPException(status_code=404, detail="资产不存在")
-    if row.get("status") != "在库":
-        raise HTTPException(status_code=400, detail=f"当前资产状态为「{row.get('status')}」，仅「在库」设备可领用")
-    emp = body.employee_name.strip()
-    if not emp:
-        raise HTTPException(status_code=400, detail="领用人不能为空")
-    dept = body.department.strip() or row.get("department", "")
-    execute(
-        "UPDATE assets SET status='已领用', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
-        (emp, dept, user["username"], asset_id),
-    )
-    write_log(asset_id, row["asset_tag"], "领用", user["username"], emp, note=body.note)
-    return query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
+def checkout_asset(asset_id: int, body: CheckoutBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    return op_checkout_asset(asset_id, body.employee_name, body.department, body.note, user["username"])
 
 
 @router.post("/api/assets/{asset_id}/checkin")
-async def checkin_asset(asset_id: int, body: CheckinBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    row = query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
-    if not row:
-        raise HTTPException(status_code=404, detail="资产不存在")
-    cols = set(existing_columns("assets"))
-    status = body.status.strip() or "在库"
-    if "location" in cols:
-        loc = body.location.strip() or row.get("location", "")
-        execute(
-            "UPDATE assets SET status=%s, employee_id=NULL, employee_name='', location=%s, last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
-            (status, loc, user["username"], asset_id),
-        )
-    else:
-        execute(
-            "UPDATE assets SET status=%s, employee_id=NULL, employee_name='', last_checkin_at=NOW(), updated_by=%s WHERE id=%s",
-            (status, user["username"], asset_id),
-        )
-    # Keep open loan records in sync when returning from asset ledger
-    try:
-        execute(
-            "UPDATE loan_records SET status='已归还', actual_return_at=NOW() WHERE asset_tag=%s AND status='借用中'",
-            (row["asset_tag"],),
-        )
-    except Exception:
-        pass
-    write_log(asset_id, row["asset_tag"], "归还", user["username"], row.get("employee_name", ""), note=body.note)
-    return query_one("SELECT * FROM assets WHERE id=%s", (asset_id,))
+def checkin_asset(asset_id: int, body: CheckinBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    return op_checkin_asset(asset_id, body.location, body.status, body.note, user["username"])
 
 
 @router.get("/api/employees")
-async def list_employees(q: str = Query(default=""), _: Dict[str, Any] = Depends(get_current_user)):
+def list_employees(q: str = Query(default=""), _: Dict[str, Any] = Depends(get_current_user)):
     if q.strip():
         like = f"%{q.strip()}%"
         return query_all("SELECT * FROM employees WHERE name LIKE %s OR employee_no LIKE %s OR department LIKE %s ORDER BY id DESC LIMIT 200", (like, like, like))
@@ -264,23 +233,48 @@ async def list_employees(q: str = Query(default=""), _: Dict[str, Any] = Depends
 
 
 @router.post("/api/employees")
-async def create_employee(body: EmployeeBody, _: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+def create_employee(body: EmployeeBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    import pymysql
+
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="员工姓名不能为空")
     emp_no = body.employee_no.strip() if body.employee_no else None
-    eid = execute(
-        "INSERT INTO employees (employee_no, name, department, email, phone, status) VALUES (%s, %s, %s, %s, %s, %s)",
-        (emp_no or None, body.name.strip(), body.department.strip(), body.email.strip(), body.phone.strip(), body.status.strip()),
-    )
+    emp_no = emp_no or None
+    if emp_no and query_one("SELECT id FROM employees WHERE employee_no=%s", (emp_no,)):
+        raise HTTPException(status_code=400, detail=f"工号「{emp_no}」已存在，请勿重复添加")
+    try:
+        eid = execute(
+            "INSERT INTO employees (employee_no, name, department, email, phone, status) VALUES (%s, %s, %s, %s, %s, %s)",
+            (emp_no, name, body.department.strip(), body.email.strip(), body.phone.strip(), body.status.strip() or "在职"),
+        )
+    except pymysql.IntegrityError:
+        raise HTTPException(status_code=400, detail=f"工号「{emp_no}」已存在，请勿重复添加")
+    write_log(eid, emp_no or name, "新增员工", user["username"], name, scope="system", note=f"部门：{body.department.strip() or '—'}")
     return query_one("SELECT * FROM employees WHERE id=%s", (eid,))
 
 
 @router.delete("/api/employees/{emp_id}")
-async def delete_employee(emp_id: int, _: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+def delete_employee(emp_id: int, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    old = query_one("SELECT * FROM employees WHERE id=%s", (emp_id,))
+    if not old:
+        raise HTTPException(status_code=404, detail="员工记录不存在")
     execute("DELETE FROM employees WHERE id=%s", (emp_id,))
+    write_log(
+        emp_id,
+        old.get("employee_no") or old.get("name") or str(emp_id),
+        "删除员工",
+        user["username"],
+        old.get("name", ""),
+        before_obj=old,
+        scope="system",
+        note=f"删除员工：{old.get('name', '')}（{old.get('department') or '无部门'}）",
+    )
     return {"ok": True}
 
 
 @router.get("/api/logs")
-async def list_logs(
+def list_logs(
     q: str = Query(default=""),
     scope: str = Query(default=""),
     action: str = Query(default=""),

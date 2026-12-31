@@ -32,12 +32,12 @@ from app.services import (
 router = APIRouter()
 
 @router.get("/api/gmp/stats")
-async def api_gmp_stats(_: Dict[str, Any] = Depends(get_current_user)):
+def api_gmp_stats(_: Dict[str, Any] = Depends(get_current_user)):
     return get_gmp_stats()
 
 
 @router.get("/api/gmp")
-async def list_gmp(
+def list_gmp(
     q: str = Query(default=""),
     is_gmp: str = Query(default=""),
     is_vendor_pc: str = Query(default=""),
@@ -84,7 +84,7 @@ async def list_gmp(
 
 
 @router.post("/api/gmp")
-async def create_gmp(body: GmpAssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+def create_gmp(body: GmpAssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
     data = body.model_dump()
     tag = (data.get("asset_tag") or "").strip()
     if not tag:
@@ -101,16 +101,21 @@ async def create_gmp(body: GmpAssetBody, user: Dict[str, Any] = Depends(require_
         tuple(vals),
     )
     write_log(gid, tag, "GMP新增", user["username"], data.get("system_owner_name", ""), after_obj=data, scope="gmp")
-    return _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gid,)))
+    row = _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gid,)))
+    if row:
+        _attach_asset_anchors([row])
+    return row
 
 
 @router.put("/api/gmp/{gmp_id}")
-async def update_gmp(gmp_id: int, body: GmpAssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+def update_gmp(gmp_id: int, body: GmpAssetBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
     old = _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gmp_id,)))
     if not old:
         raise HTTPException(status_code=404, detail="GMP 记录不存在")
     data = body.model_dump()
     tag = (data.get("asset_tag") or "").strip()
+    if not tag:
+        raise HTTPException(status_code=400, detail="计算机资产号不能为空")
     dup = query_one("SELECT id FROM gmp_assets WHERE asset_tag=%s AND id<>%s", (tag, gmp_id))
     if dup:
         raise HTTPException(status_code=400, detail=f"计算机资产号 {tag} 已被其他记录使用")
@@ -124,11 +129,14 @@ async def update_gmp(gmp_id: int, body: GmpAssetBody, user: Dict[str, Any] = Dep
     )
     changes = compute_diff(old, data, _merged_labels("gmp"))
     write_log(gmp_id, tag, "GMP编辑", user["username"], data.get("system_owner_name", ""), before_obj=old, after_obj=data, scope="gmp", changes=changes)
-    return _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gmp_id,)))
+    row = _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gmp_id,)))
+    if row:
+        _attach_asset_anchors([row])
+    return row
 
 
 @router.delete("/api/gmp/{gmp_id}")
-async def delete_gmp(gmp_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
+def delete_gmp(gmp_id: int, user: Dict[str, Any] = Depends(require_roles("admin"))):
     old = _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gmp_id,)))
     if not old:
         raise HTTPException(status_code=404, detail="GMP 记录不存在")
@@ -138,7 +146,7 @@ async def delete_gmp(gmp_id: int, user: Dict[str, Any] = Depends(require_roles("
 
 
 @router.post("/api/gmp/batch-delete")
-async def batch_delete_gmp(body: BatchDeleteBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
+def batch_delete_gmp(body: BatchDeleteBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
     deleted = 0
     for gmp_id in body.ids:
         old = _attach_custom_fields(query_one("SELECT * FROM gmp_assets WHERE id=%s", (gmp_id,)))
@@ -151,7 +159,7 @@ async def batch_delete_gmp(body: BatchDeleteBody, user: Dict[str, Any] = Depends
 
 
 @router.get("/api/gmp/import/template")
-async def download_gmp_template(_: Dict[str, Any] = Depends(get_current_user)):
+def download_gmp_template(_: Dict[str, Any] = Depends(get_current_user)):
     data = generate_gmp_template()
     return StreamingResponse(
         io.BytesIO(data),
@@ -160,9 +168,14 @@ async def download_gmp_template(_: Dict[str, Any] = Depends(get_current_user)):
     )
 
 
+MAX_IMPORT_BYTES = 10 * 1024 * 1024
+
+
 @router.post("/api/gmp/import")
-async def upload_gmp_import(file: UploadFile = File(...), user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    content = await file.read()
+def upload_gmp_import(file: UploadFile = File(...), user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    content = file.file.read(MAX_IMPORT_BYTES + 1)
+    if len(content) > MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=400, detail="导入文件不能超过 10 MB")
     try:
         return import_gmp_file(file.filename or "gmp.xlsx", content, user["username"])
     except Exception as exc:
@@ -170,7 +183,7 @@ async def upload_gmp_import(file: UploadFile = File(...), user: Dict[str, Any] =
 
 
 @router.post("/api/gmp/export")
-async def api_export_gmp(_: Dict[str, Any] = Depends(get_current_user)):
+def api_export_gmp(_: Dict[str, Any] = Depends(get_current_user)):
     try:
         return export_gmp_excel()
     except Exception as exc:

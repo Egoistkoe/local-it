@@ -32,12 +32,12 @@ from app.services import (
 router = APIRouter()
 
 @router.get("/api/brand")
-async def api_get_brand():
+def api_get_brand():
     return _brand_response(load_brand_config())
 
 
 @router.post("/api/brand")
-async def api_save_brand(body: BrandConfigBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_save_brand(body: BrandConfigBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
     cfg = load_brand_config()
     if body.site_name is not None:
         cfg["site_name"] = body.site_name.strip() or "local-it"
@@ -51,11 +51,11 @@ async def api_save_brand(body: BrandConfigBody, _: Dict[str, Any] = Depends(requ
 
 
 @router.post("/api/brand/logo")
-async def api_upload_brand_logo(file: UploadFile = File(...), _: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_upload_brand_logo(file: UploadFile = File(...), _: Dict[str, Any] = Depends(require_roles("admin"))):
     ext = Path(file.filename or "").suffix.lower()
-    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".svg"):
-        raise HTTPException(status_code=400, detail="仅支持上传 PNG / JPG / WEBP / SVG 格式的 Logo")
-    content = await file.read()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise HTTPException(status_code=400, detail="仅支持上传 PNG / JPG / WEBP 格式的 Logo（出于安全考虑禁止 SVG）")
+    content = file.file.read(2 * 1024 * 1024 + 1)
     if len(content) > 2 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Logo 文件不能超过 2 MB")
     BRAND_DIR.mkdir(parents=True, exist_ok=True)
@@ -72,7 +72,7 @@ async def api_upload_brand_logo(file: UploadFile = File(...), _: Dict[str, Any] 
 
 
 @router.get("/api/brand/logo")
-async def api_serve_brand_logo():
+def api_serve_brand_logo():
     cfg = load_brand_config()
     fname = cfg.get("logo_filename") or ""
     if not fname or "/" in fname or "\\" in fname or ".." in fname:
@@ -80,15 +80,19 @@ async def api_serve_brand_logo():
     fp = BRAND_DIR / fname
     if not fp.exists():
         raise HTTPException(status_code=404, detail="Logo 不存在")
+    suffix = fp.suffix.lower()
     media = {
         ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
         ".webp": "image/webp", ".svg": "image/svg+xml",
-    }.get(fp.suffix.lower(), "application/octet-stream")
-    return FileResponse(fp, media_type=media)
+    }.get(suffix, "application/octet-stream")
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if suffix == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return FileResponse(fp, media_type=media, headers=headers)
 
 
 @router.delete("/api/brand/logo")
-async def api_delete_brand_logo(_: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_delete_brand_logo(_: Dict[str, Any] = Depends(require_roles("admin"))):
     cfg = load_brand_config()
     fname = cfg.get("logo_filename") or ""
     if fname and (BRAND_DIR / fname).exists():
@@ -101,12 +105,12 @@ async def api_delete_brand_logo(_: Dict[str, Any] = Depends(require_roles("admin
 
 
 @router.get("/api/ldap/config")
-async def get_ldap_cfg(_: Dict[str, Any] = Depends(require_roles("admin"))):
+def get_ldap_cfg(_: Dict[str, Any] = Depends(require_roles("admin"))):
     return mask_ldap_config(load_ldap_config())
 
 
 @router.post("/api/ldap/config")
-async def save_ldap_cfg(body: LdapConfigBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def save_ldap_cfg(body: LdapConfigBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
     cfg = load_ldap_config()
     if body.enabled is not None:
         cfg["enabled"] = bool(body.enabled)
@@ -125,14 +129,17 @@ async def save_ldap_cfg(body: LdapConfigBody, _: Dict[str, Any] = Depends(requir
     if body.operator_group_dn is not None:
         cfg["operator_group_dn"] = body.operator_group_dn.strip()
     if body.default_role is not None:
-        cfg["default_role"] = body.default_role.strip() or "none"
+        dr = body.default_role.strip() or "none"
+        if dr not in ("none", "auditor", "operator"):
+            raise HTTPException(status_code=400, detail="非组内默认角色仅支持 none（拒绝访问）、auditor 或 operator")
+        cfg["default_role"] = dr
     if body.verify_cert is not None:
         cfg["verify_cert"] = bool(body.verify_cert)
     return mask_ldap_config(save_ldap_config(cfg))
 
 
 @router.post("/api/ldap/test")
-async def api_test_ldap(_: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_test_ldap(_: Dict[str, Any] = Depends(require_roles("admin"))):
     try:
         return test_ldap_connection(load_ldap_config())
     except Exception as exc:
@@ -140,7 +147,7 @@ async def api_test_ldap(_: Dict[str, Any] = Depends(require_roles("admin"))):
 
 
 @router.post("/api/ldap/sync-employees")
-async def api_sync_ldap_employees(user: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_sync_ldap_employees(user: Dict[str, Any] = Depends(require_roles("admin"))):
     try:
         res = sync_ldap_employees(load_ldap_config())
         write_log(None, "AD同步", "员工同步", user["username"], scope="system", note=f"从 AD 同步员工：新增 {res['created']} 人，更新 {res['updated']} 人")
@@ -150,12 +157,12 @@ async def api_sync_ldap_employees(user: Dict[str, Any] = Depends(require_roles("
 
 
 @router.get("/api/ai/config")
-async def get_ai_cfg(_: Dict[str, Any] = Depends(get_current_user)):
+def get_ai_cfg(_: Dict[str, Any] = Depends(require_roles("admin"))):
     return mask_ai_config(load_ai_config())
 
 
 @router.post("/api/ai/config")
-async def save_ai_cfg(body: AiConfigBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def save_ai_cfg(body: AiConfigBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
     cfg = load_ai_config()
     if body.llm_base_url is not None:
         cfg["llm_base_url"] = body.llm_base_url.strip()
@@ -189,6 +196,11 @@ async def ai_chat(body: ChatBody, user: Dict[str, Any] = Depends(get_current_use
 
 
 @router.post("/api/ai/confirm")
-async def ai_confirm(body: ConfirmBody, _: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    ok, tool_name, result = execute_pending_action(body.action_id, body.approve)
+def ai_confirm(body: ConfirmBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    ok, tool_name, result = execute_pending_action(
+        body.action_id,
+        body.approve,
+        approver=user["username"],
+        approver_role=user.get("role", "auditor"),
+    )
     return {"ok": ok, "tool_name": tool_name, "result": result}

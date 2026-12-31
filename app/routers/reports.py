@@ -32,7 +32,7 @@ from app.services import (
 router = APIRouter()
 
 @router.get("/api/import/template")
-async def download_template(_: Dict[str, Any] = Depends(get_current_user)):
+def download_template(_: Dict[str, Any] = Depends(get_current_user)):
     data = generate_import_template()
     return StreamingResponse(
         io.BytesIO(data),
@@ -41,9 +41,14 @@ async def download_template(_: Dict[str, Any] = Depends(get_current_user)):
     )
 
 
+MAX_IMPORT_BYTES = 10 * 1024 * 1024
+
+
 @router.post("/api/import/assets")
-async def upload_import(file: UploadFile = File(...), user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
-    content = await file.read()
+def upload_import(file: UploadFile = File(...), user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+    content = file.file.read(MAX_IMPORT_BYTES + 1)
+    if len(content) > MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=400, detail="导入文件不能超过 10 MB")
     try:
         return import_assets_file(file.filename or "upload.xlsx", content, user["username"])
     except Exception as exc:
@@ -51,7 +56,7 @@ async def upload_import(file: UploadFile = File(...), user: Dict[str, Any] = Dep
 
 
 @router.post("/api/reports/export")
-async def export_report(body: ReportBody, _: Dict[str, Any] = Depends(get_current_user)):
+def export_report(body: ReportBody, _: Dict[str, Any] = Depends(get_current_user)):
     try:
         res = generate_report(body.report_type, body.year, body.month)
         res["url"] = f"/api/reports/download/{res['filename']}"
@@ -61,7 +66,7 @@ async def export_report(body: ReportBody, _: Dict[str, Any] = Depends(get_curren
 
 
 @router.get("/api/reports/history")
-async def list_report_history(_: Dict[str, Any] = Depends(get_current_user)):
+def list_report_history(_: Dict[str, Any] = Depends(get_current_user)):
     from datetime import datetime
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     files = []
@@ -81,7 +86,7 @@ async def list_report_history(_: Dict[str, Any] = Depends(get_current_user)):
 
 
 @router.get("/api/reports/download/{filename}")
-async def download_report(filename: str, _: Dict[str, Any] = Depends(get_current_user)):
+def download_report(filename: str, _: Dict[str, Any] = Depends(get_current_user)):
     if "/" in filename or "\\" in filename or ".." in filename:
         raise HTTPException(status_code=400, detail="非法文件名")
     fp = (REPORTS_DIR / filename).resolve()

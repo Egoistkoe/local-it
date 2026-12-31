@@ -34,14 +34,14 @@ from app.services import (
 router = APIRouter()
 
 @router.get("/api/custom-fields")
-async def api_list_custom_fields(scope: str = Query(default=""), _: Dict[str, Any] = Depends(get_current_user)):
+def api_list_custom_fields(scope: str = Query(default=""), _: Dict[str, Any] = Depends(get_current_user)):
     if scope.strip():
         return _get_cf_defs(scope.strip())
     return query_all("SELECT * FROM custom_field_defs ORDER BY scope ASC, sort_order ASC, id ASC")
 
 
 @router.post("/api/custom-fields")
-async def api_create_custom_field(body: CustomFieldBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_create_custom_field(body: CustomFieldBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
     scope = body.scope.strip()
     _require_module(scope)
     label = body.label.strip()
@@ -68,7 +68,7 @@ async def api_create_custom_field(body: CustomFieldBody, _: Dict[str, Any] = Dep
 
 
 @router.get("/api/fields/check-usage")
-async def api_check_field_usage(
+def api_check_field_usage(
     scope: str = Query(...),
     key: str = Query(...),
     _: Dict[str, Any] = Depends(get_current_user),
@@ -78,7 +78,7 @@ async def api_check_field_usage(
 
 
 @router.delete("/api/custom-fields/{cf_id}")
-async def api_delete_custom_field(cf_id: int, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_delete_custom_field(cf_id: int, _: Dict[str, Any] = Depends(require_roles("admin"))):
     row = query_one("SELECT scope, field_key, label FROM custom_field_defs WHERE id=%s", (cf_id,))
     if not row:
         raise HTTPException(status_code=404, detail="字段不存在")
@@ -99,7 +99,7 @@ async def api_delete_custom_field(cf_id: int, _: Dict[str, Any] = Depends(requir
 
 
 @router.post("/api/fields/drop")
-async def api_drop_default_field(body: DropFieldBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_drop_default_field(body: DropFieldBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
     scope = body.scope.strip()
     key = body.key.strip()
     _require_module(scope)
@@ -138,7 +138,7 @@ async def api_drop_default_field(body: DropFieldBody, user: Dict[str, Any] = Dep
 
 
 @router.post("/api/custom-fields/reorder")
-async def api_reorder_custom_fields(body: CustomFieldReorderBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_reorder_custom_fields(body: CustomFieldReorderBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
     _require_module(body.scope.strip())
     for idx, cf_id in enumerate(body.ordered_ids):
         execute("UPDATE custom_field_defs SET sort_order=%s WHERE id=%s AND scope=%s", (idx, cf_id, body.scope.strip()))
@@ -146,7 +146,7 @@ async def api_reorder_custom_fields(body: CustomFieldReorderBody, _: Dict[str, A
 
 
 @router.get("/api/layouts/{scope}")
-async def api_get_layout(scope: str, _: Dict[str, Any] = Depends(get_current_user)):
+def api_get_layout(scope: str, _: Dict[str, Any] = Depends(get_current_user)):
     scope_clean = scope.strip()
     _require_module(scope_clean)
     defaults = _default_layout_items(scope_clean)
@@ -219,7 +219,7 @@ async def api_get_layout(scope: str, _: Dict[str, Any] = Depends(get_current_use
 
 
 @router.post("/api/layouts/{scope}")
-async def api_save_layout(scope: str, body: LayoutSaveBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_save_layout(scope: str, body: LayoutSaveBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
     scope = scope.strip()
     _require_module(scope)
     cleaned = []
@@ -293,7 +293,7 @@ async def api_save_layout(scope: str, body: LayoutSaveBody, _: Dict[str, Any] = 
 
 
 @router.delete("/api/layouts/{scope}")
-async def api_reset_layout(scope: str, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_reset_layout(scope: str, _: Dict[str, Any] = Depends(require_roles("admin"))):
     scope = scope.strip()
     _require_module(scope)
     layouts = load_layouts()
@@ -310,7 +310,7 @@ class FieldOptionsBody(BaseModel):
 
 
 @router.post("/api/layouts/{scope}/options")
-async def api_update_field_options(
+def api_update_field_options(
     scope: str,
     body: FieldOptionsBody,
     user: Dict[str, Any] = Depends(require_roles("admin", "operator")),
@@ -321,7 +321,7 @@ async def api_update_field_options(
     if not key:
         raise HTTPException(status_code=400, detail="字段 key 不能为空")
 
-    current = await api_get_layout(scope, user)
+    current = api_get_layout(scope, user)
     target = next((x for x in current if x.get("key") == key), None)
     if not target:
         raise HTTPException(status_code=404, detail=f"未找到字段：{key}")
@@ -341,21 +341,46 @@ async def api_update_field_options(
             seen.add(s)
             deduped.append(s)
 
-    target["options"] = deduped
-    if body.enable_select:
-        target["field_type"] = "select"
-    else:
-        target["field_type"] = "text"
-        target["options"] = []
+    next_type = "select" if body.enable_select else "text"
+    next_opts = deduped if body.enable_select else []
 
+    # Preserve original saved layout entries (including deleted: true markers)
     layouts = load_layouts()
-    layouts[scope] = current
+    raw_saved = [dict(x) for x in (layouts.get(scope) or []) if isinstance(x, dict)]
+    updated_existing = False
+    for entry in raw_saved:
+        if str(entry.get("key") or "").strip() == key and not entry.get("deleted"):
+            entry["field_type"] = next_type
+            entry["options"] = next_opts
+            updated_existing = True
+            break
+    if not updated_existing:
+        raw_saved.append({
+            "key": key,
+            "visible": bool(target.get("visible", True)),
+            "label": target.get("label") or key,
+            "group": target.get("group") or "基础信息",
+            "field_type": next_type,
+            "options": next_opts,
+        })
+
+    layouts[scope] = raw_saved
     save_layouts(layouts)
-    return {"ok": True, "key": key, "field_type": target.get("field_type"), "options": deduped}
+
+    if key.startswith("cf:"):
+        try:
+            execute(
+                "UPDATE custom_field_defs SET field_type=%s, options_json=%s WHERE scope=%s AND field_key=%s",
+                (next_type, json.dumps(next_opts, ensure_ascii=False), scope, key[3:]),
+            )
+        except Exception:
+            pass
+
+    return {"ok": True, "key": key, "field_type": next_type, "options": next_opts}
 
 
 @router.get("/api/modules")
-async def api_list_modules(_: Dict[str, Any] = Depends(get_current_user)):
+def api_list_modules(_: Dict[str, Any] = Depends(get_current_user)):
     rows = query_all("SELECT * FROM ledger_modules ORDER BY sort_order ASC, id ASC")
     out = []
     for r in rows:
@@ -381,7 +406,7 @@ async def api_list_modules(_: Dict[str, Any] = Depends(get_current_user)):
 
 
 @router.post("/api/modules")
-async def api_create_module(body: ModuleCreateBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_create_module(body: ModuleCreateBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="台账名称不能为空")
@@ -420,7 +445,7 @@ async def api_create_module(body: ModuleCreateBody, user: Dict[str, Any] = Depen
 
 
 @router.put("/api/modules/{module_key}")
-async def api_update_module(module_key: str, body: ModuleUpdateBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_update_module(module_key: str, body: ModuleUpdateBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
     mod = _require_module(module_key)
     name = body.name.strip()
     if not name:
@@ -434,18 +459,31 @@ async def api_update_module(module_key: str, body: ModuleUpdateBody, user: Dict[
 
 
 @router.post("/api/modules/reorder")
-async def api_reorder_modules(body: ModuleReorderBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_reorder_modules(body: ModuleReorderBody, _: Dict[str, Any] = Depends(require_roles("admin"))):
     for idx, key in enumerate(body.ordered_keys):
         execute("UPDATE ledger_modules SET sort_order=%s WHERE module_key=%s", (idx, key.strip()))
     return {"ok": True}
 
 
+def _reject_builtin_ledger(mod: Dict[str, Any], module_key: str) -> None:
+    if (
+        bool(mod.get("is_builtin"))
+        or module_key.strip() in ("asset", "gmp")
+        or mod.get("table_name") in ("assets", "gmp_assets")
+    ):
+        raise HTTPException(status_code=400, detail="内置核心台账（资产台账 / GMP 台账）请使用专用接口访问，禁止通过动态台账接口操作")
+
+
 @router.delete("/api/modules/{module_key}")
-async def api_delete_module(module_key: str, user: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_delete_module(module_key: str, user: Dict[str, Any] = Depends(require_roles("admin"))):
     mod = _require_module(module_key)
     table_name = mod["table_name"]
-    if module_key.strip() == "asset" or table_name == "assets":
-        raise HTTPException(status_code=400, detail="「资产台账」为核心联动模块（关联维修、借用、回收与仪表盘统计），不允许删除")
+    if (
+        bool(mod.get("is_builtin"))
+        or module_key.strip() in ("asset", "gmp")
+        or table_name in ("assets", "gmp_assets")
+    ):
+        raise HTTPException(status_code=400, detail=f"「{mod['name']}」为系统内置核心台账模块，不允许删除")
     q_table = quote_ident(table_name)
     cnt = 0
     try:
@@ -468,11 +506,11 @@ async def api_delete_module(module_key: str, user: Dict[str, Any] = Depends(requ
 
 
 @router.get("/api/ledgers/{module_key}/kpi")
-async def api_ledger_kpi(module_key: str, user: Dict[str, Any] = Depends(get_current_user)):
+def api_ledger_kpi(module_key: str, user: Dict[str, Any] = Depends(get_current_user)):
     mod = _require_module(module_key)
     table = mod["table_name"]
     q_table = quote_ident(table)
-    layout = await api_get_layout(module_key, user)
+    layout = api_get_layout(module_key, user)
     total = 0
     try:
         trow = query_one(f"SELECT COUNT(*) AS cnt FROM {q_table}")
@@ -519,7 +557,7 @@ async def api_ledger_kpi(module_key: str, user: Dict[str, Any] = Depends(get_cur
 
 
 @router.get("/api/ledgers/{module_key}/records")
-async def api_list_dyn_records(
+def api_list_dyn_records(
     module_key: str,
     q: str = Query(default=""),
     page: int = Query(default=1, ge=1),
@@ -527,9 +565,8 @@ async def api_list_dyn_records(
     _: Dict[str, Any] = Depends(get_current_user),
 ):
     mod = _require_module(module_key)
+    _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
-    if module_key in ("asset", "gmp"):
-        raise HTTPException(status_code=400, detail="请使用专用接口访问内置台账")
     conds: List[str] = []
     params: List[Any] = []
     if q.strip():
@@ -551,8 +588,9 @@ async def api_list_dyn_records(
 
 
 @router.post("/api/ledgers/{module_key}/records")
-async def api_create_dyn_record(module_key: str, body: DynRecordBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+def api_create_dyn_record(module_key: str, body: DynRecordBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
     mod = _require_module(module_key)
+    _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
     tag = body.asset_tag.strip()
     if not tag:
@@ -565,12 +603,16 @@ async def api_create_dyn_record(module_key: str, body: DynRecordBody, user: Dict
         (tag, cf_json, user["username"]),
     )
     write_log(rid, tag, f"{mod['name']}新增", user["username"], after_obj={"asset_tag": tag, "custom_fields": body.custom_fields}, scope=module_key)
-    return _attach_custom_fields(query_one(f"SELECT * FROM {q_table} WHERE id=%s", (rid,)))
+    row = _attach_custom_fields(query_one(f"SELECT * FROM {q_table} WHERE id=%s", (rid,)))
+    if row:
+        _attach_asset_anchors([row])
+    return row
 
 
 @router.put("/api/ledgers/{module_key}/records/{rid}")
-async def api_update_dyn_record(module_key: str, rid: int, body: DynRecordBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
+def api_update_dyn_record(module_key: str, rid: int, body: DynRecordBody, user: Dict[str, Any] = Depends(require_roles("admin", "operator"))):
     mod = _require_module(module_key)
+    _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
     old = _attach_custom_fields(query_one(f"SELECT * FROM {q_table} WHERE id=%s", (rid,)))
     if not old:
@@ -591,12 +633,16 @@ async def api_update_dyn_record(module_key: str, rid: int, body: DynRecordBody, 
     after_data = {"asset_tag": tag, "custom_fields": body.custom_fields}
     changes = compute_diff(old, after_data, labels)
     write_log(rid, tag, f"{mod['name']}编辑", user["username"], before_obj=old, after_obj=after_data, scope=module_key, changes=changes)
-    return _attach_custom_fields(query_one(f"SELECT * FROM {q_table} WHERE id=%s", (rid,)))
+    row = _attach_custom_fields(query_one(f"SELECT * FROM {q_table} WHERE id=%s", (rid,)))
+    if row:
+        _attach_asset_anchors([row])
+    return row
 
 
 @router.post("/api/ledgers/{module_key}/records/batch-delete")
-async def api_batch_delete_dyn_records(module_key: str, body: BatchDeleteBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
+def api_batch_delete_dyn_records(module_key: str, body: BatchDeleteBody, user: Dict[str, Any] = Depends(require_roles("admin"))):
     mod = _require_module(module_key)
+    _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
     deleted = 0
     for rid in body.ids:
@@ -610,14 +656,15 @@ async def api_batch_delete_dyn_records(module_key: str, body: BatchDeleteBody, u
 
 
 @router.post("/api/ledgers/{module_key}/export")
-async def api_export_dyn_ledger(module_key: str, _: Dict[str, Any] = Depends(get_current_user)):
+def api_export_dyn_ledger(module_key: str, _: Dict[str, Any] = Depends(get_current_user)):
     import pandas as pd
     from datetime import datetime
     from app.reports import _style_workbook
 
     mod = _require_module(module_key)
+    _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
-    layout = await api_get_layout(module_key, _)
+    layout = api_get_layout(module_key, _)
     vis_cols = [c for c in layout if c.get("visible", True)]
     rows = query_all(f"SELECT * FROM {q_table} ORDER BY id DESC")
     for r in rows:
@@ -649,13 +696,14 @@ async def api_export_dyn_ledger(module_key: str, _: Dict[str, Any] = Depends(get
 
 
 @router.get("/api/ledgers/{module_key}/template")
-async def api_dyn_ledger_template(module_key: str, user: Dict[str, Any] = Depends(get_current_user)):
+def api_dyn_ledger_template(module_key: str, user: Dict[str, Any] = Depends(get_current_user)):
     import pandas as pd
     from urllib.parse import quote
     from app.reports import _style_workbook
 
     mod = _require_module(module_key)
-    layout = await api_get_layout(module_key, user)
+    _reject_builtin_ledger(mod, module_key)
+    layout = api_get_layout(module_key, user)
     vis_cols = [c for c in layout if c.get("visible", True) and not (c.get("is_ref") or str(c.get("key") or "").startswith("ref:"))]
     headers = [c["label"] for c in vis_cols]
     sample = {}
@@ -686,8 +734,11 @@ async def api_dyn_ledger_template(module_key: str, user: Dict[str, Any] = Depend
     )
 
 
+MAX_IMPORT_BYTES = 10 * 1024 * 1024
+
+
 @router.post("/api/ledgers/{module_key}/import")
-async def api_import_dyn_ledger(
+def api_import_dyn_ledger(
     module_key: str,
     file: UploadFile = File(...),
     user: Dict[str, Any] = Depends(require_roles("admin", "operator")),
@@ -695,20 +746,24 @@ async def api_import_dyn_ledger(
     import pandas as pd
 
     mod = _require_module(module_key)
+    _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
-    if module_key in ("asset", "gmp"):
-        raise HTTPException(status_code=400, detail="请使用专用接口导入内置台账")
-    content = await file.read()
+    content = file.file.read(MAX_IMPORT_BYTES + 1)
+    if len(content) > MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=400, detail="导入文件不能超过 10 MB")
     fname = (file.filename or "").lower()
-    if fname.endswith(".csv"):
-        df = pd.read_csv(io.BytesIO(content))
-    else:
-        df = pd.read_excel(io.BytesIO(content))
+    try:
+        if fname.endswith(".csv"):
+            df = pd.read_csv(io.BytesIO(content), dtype=str)
+        else:
+            df = pd.read_excel(io.BytesIO(content), dtype=str)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"导入文件解析失败，请检查文件格式是否损坏：{exc}")
     if len(df) > 10000:
         raise HTTPException(status_code=400, detail="单次导入最多支持 10,000 行，请分批导入")
     df = df.fillna("")
 
-    layout = await api_get_layout(module_key, user)
+    layout = api_get_layout(module_key, user)
     label_to_col = {}
     primary_label = "编号 / 固资号"
     for c in layout:
@@ -716,19 +771,25 @@ async def api_import_dyn_ledger(
         if c["key"] == "asset_tag":
             primary_label = c["label"].strip()
 
+    def _cell(row_obj: Any, col_name: Any) -> str:
+        val = row_obj[col_name]
+        if isinstance(val, pd.Series):
+            val = val.iloc[0] if len(val) else ""
+        return str(val).strip()
+
     created = 0
     updated = 0
     errors: List[str] = []
     for idx, row in df.iterrows():
         raw_tag = ""
         if primary_label in df.columns:
-            raw_tag = str(row[primary_label]).strip()
+            raw_tag = _cell(row, primary_label)
         elif "编号" in df.columns:
-            raw_tag = str(row["编号"]).strip()
+            raw_tag = _cell(row, "编号")
         elif "固资号" in df.columns:
-            raw_tag = str(row["固资号"]).strip()
+            raw_tag = _cell(row, "固资号")
         elif "asset_tag" in df.columns:
-            raw_tag = str(row["asset_tag"]).strip()
+            raw_tag = _cell(row, "asset_tag")
         if not raw_tag:
             errors.append(f"第 {idx + 2} 行缺少「{primary_label}」")
             continue
@@ -737,29 +798,33 @@ async def api_import_dyn_ledger(
             cname = str(col_name).strip()
             meta = label_to_col.get(cname)
             if meta and meta.get("is_custom"):
-                val = str(row[col_name]).strip()
+                val = _cell(row, col_name)
                 if val.endswith(".0") and meta.get("field_type") == "text":
                     val = val[:-2]
-                cf[meta["field_key"]] = val
-        cf_json = json.dumps(cf, ensure_ascii=False)
-        existing = query_one(f"SELECT id, custom_fields_json FROM {q_table} WHERE asset_tag=%s", (raw_tag,))
-        if existing:
-            try:
-                old_cf = json.loads(existing.get("custom_fields_json") or "{}")
-            except Exception:
-                old_cf = {}
-            old_cf.update(cf)
-            execute(
-                f"UPDATE {q_table} SET custom_fields_json=%s, updated_by=%s WHERE id=%s",
-                (json.dumps(old_cf, ensure_ascii=False), user["username"], existing["id"]),
-            )
-            updated += 1
-        else:
-            execute(
-                f"INSERT INTO {q_table} (asset_tag, custom_fields_json, updated_by) VALUES (%s, %s, %s)",
-                (raw_tag, cf_json, user["username"]),
-            )
-            created += 1
+                if val != "":
+                    cf[meta["field_key"]] = val
+        try:
+            existing = query_one(f"SELECT id, custom_fields_json FROM {q_table} WHERE asset_tag=%s", (raw_tag,))
+            if existing:
+                try:
+                    old_cf = json.loads(existing.get("custom_fields_json") or "{}")
+                except Exception:
+                    old_cf = {}
+                old_cf.update(cf)
+                execute(
+                    f"UPDATE {q_table} SET custom_fields_json=%s, updated_by=%s WHERE id=%s",
+                    (json.dumps(old_cf, ensure_ascii=False), user["username"], existing["id"]),
+                )
+                updated += 1
+            else:
+                cf_json = json.dumps(cf, ensure_ascii=False)
+                execute(
+                    f"INSERT INTO {q_table} (asset_tag, custom_fields_json, updated_by) VALUES (%s, %s, %s)",
+                    (raw_tag, cf_json, user["username"]),
+                )
+                created += 1
+        except Exception as exc:
+            errors.append(f"第 {idx + 2} 行 ({raw_tag}): {exc}")
 
     write_log(None, mod["name"], f"{mod['name']}导入", user["username"], scope=module_key, note=f"新增 {created} 条，更新 {updated} 条，失败 {len(errors)} 条")
     return {"created": created, "updated": updated, "error_count": len(errors), "errors": errors[:20]}
