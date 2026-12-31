@@ -1,5 +1,5 @@
 <template>
-  <n-drawer :show="show" :width="440" placement="right" @update:show="$emit('update:show', $event)">
+  <n-drawer :show="show" :width="drawerW" placement="right" @update:show="$emit('update:show', $event)">
     <div v-if="asset" class="ef-drawer-shell">
       <div class="ef-drawer-prism" />
       <header class="ef-drawer-head ef-stripes">
@@ -50,6 +50,10 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { NDrawer } from 'naive-ui'
+import { useMobile } from '@/composables/useMobile'
+
+const { drawerWidth } = useMobile()
+const drawerW = drawerWidth(440)
 
 const props = defineProps<{
   show: boolean
@@ -229,7 +233,7 @@ function goToMasterAsset() {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 20px;
+  padding: 12px 20px max(12px, var(--ef-safe-bottom, 0px));
   border-top: 1px solid var(--border);
   background: var(--bg-subtle);
 }

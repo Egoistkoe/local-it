@@ -59,6 +59,23 @@
           </n-button>
         </n-form>
 
+        <!-- App-Ready Collapsible Intranet Server Endpoint Config (For Future Capacitor APK/IPA) -->
+        <div class="server-cfg-box">
+          <button type="button" class="server-cfg-toggle mono" @click="showServerCfg = !showServerCfg">
+            <span>{{ apiBaseDraft ? `SERVER // ${apiBaseDraft}` : 'APP // 服务器地址配置（默认当前站点）' }}</span>
+            <span>{{ showServerCfg ? '▴' : '▾' }}</span>
+          </button>
+          <div v-if="showServerCfg" class="server-cfg-body">
+            <n-input
+              v-model:value="apiBaseDraft"
+              size="small"
+              clearable
+              placeholder="例如：http://192.168.2.110:8095（留空使用当前网页域）"
+            />
+            <button type="button" class="server-cfg-save" @click="saveServerBase">保存地址</button>
+          </div>
+        </div>
+
         <div class="login-foot mono">
           <span>[ · SECURE SESSION · ]</span>
           <span>ZERO-CDN INTRANET</span>
@@ -73,6 +90,7 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NAlert, NButton, NForm, NFormItem, NInput } from 'naive-ui'
 import { useAppStore } from '@/stores/app'
+import { getApiBase, isNativeApp, setApiBase } from '@/utils/appRuntime'
 
 const store = useAppStore()
 const router = useRouter()
@@ -80,6 +98,14 @@ const username = ref('')
 const password = ref('')
 const loading = ref(false)
 const errMsg = ref('')
+const apiBaseDraft = ref(getApiBase())
+const showServerCfg = ref(isNativeApp() || Boolean(apiBaseDraft.value))
+
+async function saveServerBase() {
+  apiBaseDraft.value = setApiBase(apiBaseDraft.value)
+  errMsg.value = ''
+  await store.loadBrand()
+}
 
 function replaySplash() {
   window.dispatchEvent(new CustomEvent('local-it:replay-splash'))
@@ -166,7 +192,7 @@ html[data-theme="light"] .login-bg-vignette {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 24px;
+  padding: max(16px, var(--ef-safe-top, 0px)) max(24px, var(--ef-safe-right, 0px)) 16px max(24px, var(--ef-safe-left, 0px));
 }
 .login-status {
   display: flex;
@@ -265,8 +291,51 @@ html[data-theme="light"] .login-bg-vignette {
   color: var(--text-2);
 }
 
+.server-cfg-box {
+  margin-top: 14px;
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+}
+.server-cfg-toggle {
+  width: 100%;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+.server-cfg-toggle:hover {
+  color: var(--ink);
+}
+.server-cfg-body {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
+}
+.server-cfg-body > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.server-cfg-save {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
 .login-foot {
-  margin-top: 20px;
+  margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
   display: flex;
@@ -277,5 +346,20 @@ html[data-theme="light"] .login-bg-vignette {
 }
 .login-card :deep(.n-input__eye) {
   color: var(--text-2);
+}
+@media (max-width: 600px) {
+  .login-page {
+    padding: 72px 16px max(24px, var(--ef-safe-bottom, 0px));
+    justify-content: center;
+  }
+  .login-top {
+    padding: max(12px, var(--ef-safe-top, 0px)) 14px 12px;
+  }
+  .login-status .ef-prism-bar {
+    display: none;
+  }
+  .login-card {
+    padding: 24px 18px 18px;
+  }
 }
 </style>
