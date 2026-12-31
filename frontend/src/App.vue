@@ -308,7 +308,7 @@
               type="button"
               class="bnav-item"
               :class="{ active: route.path === '/gmp' || route.path.startsWith('/ledger/') }"
-              @click="router.push('/gmp')"
+              @click="router.push(firstBusinessRoute)"
             >
               <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" />
@@ -483,19 +483,23 @@ const themeOverrides = computed(() => {
 })
 
 const assetModName = computed(() => (store.modules || []).find((m) => m.module_key === 'asset')?.name || '资产台账')
-const gmpModName = computed(() => (store.modules || []).find((m) => m.module_key === 'gmp')?.name || 'GMP 合规台账')
+const gmpModName = computed(() => (store.modules || []).find((m) => m.module_key === 'gmp')?.name || 'GMP 台账')
+const businessLedgerMods = computed(() =>
+  (store.modules || []).filter((m) => m.module_key !== 'asset' && m.visible)
+)
+const firstBusinessRoute = computed(() => {
+  const first = businessLedgerMods.value[0]
+  if (!first) return store.isAdmin ? '/modules' : '/assets'
+  return first.module_key === 'gmp' ? '/gmp' : `/ledger/${first.module_key}`
+})
 
 const navItems = computed<NavItem[]>(() => {
-  const customMods = (store.modules || [])
-    .filter((m) => !m.is_builtin && m.visible)
-    .map((m) => ({ label: m.name, key: `/ledger/${m.module_key}` }))
+  const ledgerChildren = businessLedgerMods.value.map((m) => ({
+    label: m.name,
+    key: m.module_key === 'gmp' ? '/gmp' : `/ledger/${m.module_key}`,
+  }))
 
-  const ledgerChildren = [
-    { label: gmpModName.value, key: '/gmp' },
-    ...customMods,
-  ]
-
-  return [
+  const items: NavItem[] = [
     {
       key: '/dashboard',
       label: '总览仪表盘',
@@ -508,13 +512,26 @@ const navItems = computed<NavItem[]>(() => {
       to: '/assets',
       svg: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="square"><rect x="3" y="4" width="18" height="13"/><path d="M8 21h8M12 17v4"/></svg>',
     },
-    {
+  ]
+
+  if (ledgerChildren.length) {
+    items.push({
       key: 'grp-ledgers',
       label: '业务台账',
-      to: '/gmp',
+      to: firstBusinessRoute.value,
       svg: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="square"><rect x="3" y="3" width="18" height="18"/><path d="M3 9h18M9 9v12"/></svg>',
       children: ledgerChildren,
-    },
+    })
+  } else if (store.isAdmin) {
+    items.push({
+      key: '/modules',
+      label: '业务台账（去新建）',
+      to: '/modules',
+      svg: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="square"><rect x="3" y="3" width="18" height="18"/><path d="M3 9h18M9 9v12"/></svg>',
+    })
+  }
+
+  items.push(
     {
       key: '/system/employees',
       label: '员工档案',
@@ -533,7 +550,9 @@ const navItems = computed<NavItem[]>(() => {
       to: '/system/reports',
       svg: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="square"><path d="M4 20h16M7 16v-5M12 16V7M17 16v-8"/></svg>',
     },
-  ]
+  )
+
+  return items
 })
 
 function isNavActive(item: NavItem) {
@@ -583,17 +602,18 @@ const allCmds = computed(() => {
     { label: assetModName.value, key: '/assets', group: '02 ASSETS' },
     { label: `${assetModName.value} · 维修记录`, key: '/assets?tab=maintenance', group: '02 ASSETS' },
     { label: `${assetModName.value} · 借用记录`, key: '/assets?tab=loans', group: '02 ASSETS' },
-    { label: gmpModName.value, key: '/gmp', group: '03 LEDGERS' },
     { label: '模块化配置', key: '/modules', group: '04 SYSTEM' },
     { label: '员工档案', key: '/system/employees', group: '04 SYSTEM' },
     { label: '变更审计', key: '/system/logs', group: '04 SYSTEM' },
     { label: '导入与报表', key: '/system/reports', group: '04 SYSTEM' },
     { label: '账号与系统设置', key: '/system/settings', group: '04 SYSTEM' },
   ]
-  const custom = (store.modules || [])
-    .filter((m) => !m.is_builtin && m.visible)
-    .map((m) => ({ label: m.name, key: `/ledger/${m.module_key}`, group: '03 LEDGERS' }))
-  return [...base, ...custom]
+  const ledgers = businessLedgerMods.value.map((m) => ({
+    label: m.name,
+    key: m.module_key === 'gmp' ? '/gmp' : `/ledger/${m.module_key}`,
+    group: '03 LEDGERS',
+  }))
+  return [...base, ...ledgers]
 })
 
 const filteredCmds = computed(() => {

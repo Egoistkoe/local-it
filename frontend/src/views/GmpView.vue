@@ -1,6 +1,16 @@
 <template>
   <div>
+    <div v-if="moduleRemoved" class="surface-card gmp-removed-box">
+      <div class="gmp-removed-code mono">MODULE // NOT INSTALLED</div>
+      <h3>GMP 台账模块当前未启用或已被删除</h3>
+      <p>您可以在「模块化配置」中按需创建新的业务台账，新建台账默认自动绑定「固资号 + SN」双核心锚点。</p>
+      <div class="gmp-removed-acts">
+        <n-button size="small" type="primary" @click="$router.push('/modules')">前往模块化配置</n-button>
+        <n-button size="small" secondary @click="$router.push('/dashboard')">返回总览</n-button>
+      </div>
+    </div>
     <ExcelLedgerGrid
+      v-else
       :rows="flatRows"
       :columns="columns"
       :total="total"
@@ -203,6 +213,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(50)
 const loading = ref(false)
+const moduleRemoved = ref(false)
 const query = ref('')
 const filterParams = ref('')
 
@@ -464,11 +475,19 @@ async function load() {
       api('/api/layouts/gmp'),
       api(`/api/gmp?q=${encodeURIComponent(query.value)}${filterParams.value}&page=${page.value}&page_size=${pageSize.value}`),
     ])
+    moduleRemoved.value = false
     layoutItems.value = Array.isArray(lay) ? lay : []
     items.value = d.items || []
     total.value = d.total || 0
-  } catch (e: any) { msg.error(e.message) }
-  finally { loading.value = false }
+  } catch (e: any) {
+    if (e?.status === 404) {
+      moduleRemoved.value = true
+    } else {
+      msg.error(e.message)
+    }
+  } finally {
+    loading.value = false
+  }
 }
 
 async function saveGmpRow(row: any, fields: string[] = []) {
@@ -544,6 +563,34 @@ onMounted(load)
 </script>
 
 <style scoped>
+.gmp-removed-box {
+  padding: 36px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.gmp-removed-code {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+.gmp-removed-box h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--ink);
+}
+.gmp-removed-box p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.gmp-removed-acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
 .unlinked-hint {
   font-size: 11px;
   color: var(--muted);

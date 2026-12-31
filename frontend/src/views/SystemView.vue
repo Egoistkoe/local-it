@@ -292,13 +292,18 @@ const empForm = reactive({ employee_no: '', name: '', department: '', email: '',
 const importTarget = ref('assets')
 const importing = ref(false)
 const importFileRef = ref<HTMLInputElement | null>(null)
-const importTargetOptions = computed(() => [
-  { label: '资产台账 (核心资产)', value: 'assets' },
-  { label: 'GMP 合规台账', value: 'gmp' },
-  ...(store.modules || [])
-    .filter((m) => !m.is_builtin)
-    .map((m) => ({ label: `业务台账：${m.name}`, value: m.module_key })),
-])
+const importTargetOptions = computed(() => {
+  const mods = store.modules || []
+  const list = [{ label: '资产台账 (核心资产)', value: 'assets' }]
+  for (const m of mods) {
+    if (m.module_key === 'asset') continue
+    list.push({
+      label: `业务台账：${m.name}`,
+      value: m.module_key,
+    })
+  }
+  return list
+})
 const templateUrl = computed(() => {
   if (importTarget.value === 'assets') return '/api/import/template'
   if (importTarget.value === 'gmp') return '/api/gmp/import/template'

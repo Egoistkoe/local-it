@@ -65,27 +65,27 @@
           </div>
 
           <!-- Tier 2: Business Ledgers -->
-          <div class="sheet-sec">
+          <div v-if="businessModules.length || store.isAdmin" class="sheet-sec">
             <div class="sheet-sec-lbl mono">02 // BUSINESS LEDGERS</div>
             <button
-              type="button"
-              class="sheet-item"
-              :class="{ active: route.path === '/gmp' }"
-              @click="go('/gmp')"
-            >
-              <span class="sheet-item-dot" aria-hidden="true" />
-              <span>{{ gmpModName }}</span>
-            </button>
-            <button
-              v-for="mod in customModules"
+              v-for="mod in businessModules"
               :key="mod.module_key"
               type="button"
               class="sheet-item"
-              :class="{ active: route.path === `/ledger/${mod.module_key}` }"
-              @click="go(`/ledger/${mod.module_key}`)"
+              :class="{ active: route.path === (mod.module_key === 'gmp' ? '/gmp' : `/ledger/${mod.module_key}`) }"
+              @click="go(mod.module_key === 'gmp' ? '/gmp' : `/ledger/${mod.module_key}`)"
             >
               <span class="sheet-item-dot" :style="{ background: mod.color || 'var(--ef-yellow)' }" aria-hidden="true" />
               <span class="truncate">{{ mod.name }}</span>
+            </button>
+            <button
+              v-if="!businessModules.length && store.isAdmin"
+              type="button"
+              class="sheet-item"
+              @click="go('/modules')"
+            >
+              <span class="sheet-item-dot" aria-hidden="true" />
+              <span>+ 新增业务台账</span>
             </button>
           </div>
 
@@ -183,8 +183,7 @@ let isOpen = false
 let closeGuardTimer: ReturnType<typeof setTimeout> | null = null
 
 const assetModName = computed(() => (store.modules || []).find((m) => m.module_key === 'asset')?.name || '资产台账')
-const gmpModName = computed(() => (store.modules || []).find((m) => m.module_key === 'gmp')?.name || 'GMP 合规台账')
-const customModules = computed(() => (store.modules || []).filter((m) => !m.is_builtin && m.visible))
+const businessModules = computed(() => (store.modules || []).filter((m) => m.module_key !== 'asset' && m.visible))
 const roleLabel = computed(() => {
   const r = store.user?.role
   if (r === 'admin') return '管理员'
