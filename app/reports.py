@@ -94,12 +94,34 @@ HEADER_MAP = {
 }
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def sanitize_excel_value(val: Any) -> Any:
+    """Neutralize Excel formula injection (CSV/XLSX DDE/formula payloads) on string values."""
+    if not isinstance(val, str) or not val:
+        return val
+    stripped = val.lstrip(" ")
+    if stripped and stripped[0] in _FORMULA_PREFIXES:
+        return "'" + val
+    return val
+
+
 def _style_workbook(writer: pd.ExcelWriter) -> None:
     header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True, size=10)
     for ws in writer.book.worksheets:
         if ws.max_row == 0 or ws.max_column == 0:
             continue
+        # Neutralize formula injection across all data rows before styling
+        for row_idx in range(2, ws.max_row + 1):
+            for col_idx in range(1, ws.max_column + 1):
+                cell = ws.cell(row=row_idx, column=col_idx)
+                if isinstance(cell.value, str):
+                    safe_val = sanitize_excel_value(cell.value)
+                    if safe_val != cell.value:
+                        cell.value = safe_val
+                        cell.data_type = "s"
         for cell in ws[1]:
             cell.fill = header_fill
             cell.font = header_font
@@ -232,7 +254,17 @@ def _assets_rows(where_sql: str = "", params: Optional[tuple] = None) -> List[Di
     return rows
 
 
+_REPORT_TYPE_ALIASES = {
+    "all": "full_ledger",
+    "weekly": "weekly_report",
+    "monthly": "monthly_report",
+    "annual": "annual_report",
+}
+
+
 def generate_report(report_type: str, year: Optional[int] = None, month: Optional[int] = None) -> Dict[str, Any]:
+    raw_type = str(report_type or "").strip()
+    report_type = _REPORT_TYPE_ALIASES.get(raw_type, raw_type)
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
     y = int(year or now.year)
@@ -489,20 +521,30 @@ def generate_import_template() -> bytes:
 
 
 def import_assets_file(filename: str, content: bytes, operator: str) -> Dict[str, Any]:
+    from datetime import date as _date
+
     if filename.lower().endswith(".csv"):
         df = pd.read_csv(io.BytesIO(content), dtype=str).fillna("")
     else:
         df = pd.read_excel(io.BytesIO(content), dtype=str).fillna("")
 
+    if len(df) > 10000:
+        raise ValueError("单次导入最多支持 10,000 行，请分批导入")
+
+    existing_cols = _asset_existing_cols()
+    active_cols = [c for c, _ in ASSET_EXPORT_COLS if c in existing_cols]
     cf_defs = _asset_cf_defs()
-    cf_col_map: Dict[str, str] = {}
-    rename_map = {}
+    cf_col_map: Dict[Any, str] = {}
+    rename_map: Dict[Any, str] = {}
+    used_targets = set()
     for col in df.columns:
         key = str(col).strip().lower()
         matched_core = False
         for k, v in HEADER_MAP.items():
             if key == k.lower():
-                rename_map[col] = v
+                if v not in used_targets:
+                    rename_map[col] = v
+                    used_targets.add(v)
                 matched_core = True
                 break
         if not matched_core:
@@ -515,35 +557,50 @@ def import_assets_file(filename: str, content: bytes, operator: str) -> Dict[str
     if "asset_tag" not in df.columns:
         raise ValueError("未找到「固资号」或「资产编号」列，请先下载导入模板核对表头。")
 
+    present_core_cols = [c for c in active_cols if c in df.columns]
+
+    def _cell_str(row_obj: Any, col_name: Any) -> str:
+        val = row_obj.get(col_name, "")
+        if isinstance(val, pd.Series):
+            val = val.iloc[0] if len(val) else ""
+        return str(val).strip()
+
     created = 0
     updated = 0
     errors: List[str] = []
 
     for idx, row in df.iterrows():
-        tag = str(row.get("asset_tag", "")).strip()
+        tag = _cell_str(row, "asset_tag")
         if not tag:
             continue
-        sn = str(row.get("serial_number", "")).strip()
-        name = str(row.get("name", "")).strip() or str(row.get("model", "")).strip() or tag
-        cat = str(row.get("category", "")).strip() or "笔记本"
-        brand = str(row.get("brand", "")).strip()
-        model = str(row.get("model", "")).strip()
-        emp_name = str(row.get("employee_name", "")).strip()
-        status = str(row.get("status", "")).strip() or ("已领用" if emp_name else "在库")
-        dept = str(row.get("department", "")).strip()
-        loc = str(row.get("location", "")).strip()
-        specs = str(row.get("specs", "")).strip()
-        notes = str(row.get("notes", "")).strip()
+        sn = _cell_str(row, "serial_number") if "serial_number" in df.columns else ""
+        name = _cell_str(row, "name") if "name" in df.columns else ""
+        cat = _cell_str(row, "category") if "category" in df.columns else ""
+        brand = _cell_str(row, "brand") if "brand" in df.columns else ""
+        model = _cell_str(row, "model") if "model" in df.columns else ""
+        emp_name = _cell_str(row, "employee_name") if "employee_name" in df.columns else ""
+        status_raw = _cell_str(row, "status") if "status" in df.columns else ""
+        dept = _cell_str(row, "department") if "department" in df.columns else ""
+        loc = _cell_str(row, "location") if "location" in df.columns else ""
+        specs = _cell_str(row, "specs") if "specs" in df.columns else ""
+        notes = _cell_str(row, "notes") if "notes" in df.columns else ""
 
-        p_date = str(row.get("purchase_date", "")).strip()[:10] or None
-        if p_date in ("NaT", "nan", "None"):
-            p_date = None
-        p_cost_raw = str(row.get("purchase_cost", "")).strip().replace(",", "").replace("¥", "")
+        p_date_raw = _cell_str(row, "purchase_date")[:10] if "purchase_date" in df.columns else ""
+        p_date: Optional[str] = None
+        if p_date_raw and p_date_raw not in ("NaT", "nan", "None"):
+            try:
+                _date.fromisoformat(p_date_raw)
+                p_date = p_date_raw
+            except ValueError:
+                errors.append(f"第 {idx + 2} 行 ({tag}): 采购日期格式无效 ({p_date_raw})")
+                continue
+
+        p_cost_raw = (_cell_str(row, "purchase_cost") if "purchase_cost" in df.columns else "").replace(",", "").replace("¥", "")
         try:
             p_cost = float(p_cost_raw) if p_cost_raw else None
         except ValueError:
             p_cost = None
-        w_raw = str(row.get("warranty_months", "")).strip()
+        w_raw = _cell_str(row, "warranty_months") if "warranty_months" in df.columns else ""
         try:
             w_months = int(float(w_raw)) if w_raw else None
         except ValueError:
@@ -551,44 +608,87 @@ def import_assets_file(filename: str, content: bytes, operator: str) -> Dict[str
 
         row_cf: Dict[str, Any] = {}
         for src_col, cf_key in cf_col_map.items():
-            val = str(row.get(src_col, "")).strip()
+            val = _cell_str(row, src_col)
             if val != "":
                 row_cf[cf_key] = val
 
-        val_map: Dict[str, Any] = {
-            "asset_tag": tag, "serial_number": sn, "name": name, "category": cat,
-            "brand": brand, "model": model, "status": status, "employee_name": emp_name,
-            "department": dept, "location": loc, "purchase_date": p_date,
-            "purchase_cost": p_cost, "warranty_months": w_months, "specs": specs, "notes": notes,
+        val_map_non_empty: Dict[str, Any] = {
+            "serial_number": sn,
+            "name": name,
+            "category": cat,
+            "brand": brand,
+            "model": model,
+            "status": status_raw,
+            "employee_name": emp_name,
+            "department": dept,
+            "location": loc,
+            "purchase_date": p_date,
+            "purchase_cost": p_cost,
+            "warranty_months": w_months,
+            "specs": specs,
+            "notes": notes,
         }
-        active_cols = [c for c, _ in ASSET_EXPORT_COLS if c in _asset_existing_cols()]
         try:
             existing = query_one("SELECT id, custom_fields_json FROM assets WHERE asset_tag = %s", (tag,))
             if existing:
-                merged_cf: Dict[str, Any] = {}
-                if existing.get("custom_fields_json"):
-                    try:
-                        parsed = json.loads(existing["custom_fields_json"])
-                        if isinstance(parsed, dict):
-                            merged_cf.update(parsed)
-                    except Exception:
-                        pass
-                merged_cf.update(row_cf)
-                cf_json = json.dumps(merged_cf, ensure_ascii=False)
-                upd_cols = [c for c in active_cols if c != "asset_tag"]
-                set_sql = ", ".join(f"`{c}`=%s" for c in upd_cols)
-                upd_vals = [val_map[c] for c in upd_cols] + [cf_json, existing["id"]]
-                execute(
-                    f"UPDATE assets SET {set_sql}, custom_fields_json=%s WHERE id=%s",
-                    tuple(upd_vals),
-                )
+                upd_cols: List[str] = []
+                upd_vals: List[Any] = []
+                for c in present_core_cols:
+                    if c == "asset_tag":
+                        continue
+                    v = val_map_non_empty.get(c)
+                    if v is not None and v != "":
+                        upd_cols.append(f"`{c}`=%s")
+                        upd_vals.append(v)
+                if "custom_fields_json" in existing_cols and row_cf:
+                    merged_cf: Dict[str, Any] = {}
+                    if existing.get("custom_fields_json"):
+                        try:
+                            parsed = json.loads(existing["custom_fields_json"])
+                            if isinstance(parsed, dict):
+                                merged_cf.update(parsed)
+                        except Exception:
+                            pass
+                    merged_cf.update(row_cf)
+                    upd_cols.append("custom_fields_json=%s")
+                    upd_vals.append(json.dumps(merged_cf, ensure_ascii=False))
+                if "updated_by" in existing_cols:
+                    upd_cols.append("updated_by=%s")
+                    upd_vals.append(operator)
+                if upd_cols:
+                    upd_vals.append(existing["id"])
+                    execute(f"UPDATE assets SET {', '.join(upd_cols)} WHERE id=%s", tuple(upd_vals))
+                    write_log(existing["id"], tag, "批量更新", operator, emp_name, note=f"来源文件: {filename}")
                 updated += 1
             else:
+                ins_val_map: Dict[str, Any] = {
+                    "asset_tag": tag,
+                    "serial_number": sn,
+                    "name": name or model or tag,
+                    "category": cat or "笔记本",
+                    "brand": brand,
+                    "model": model,
+                    "status": status_raw or ("已领用" if emp_name else "在库"),
+                    "employee_name": emp_name,
+                    "department": dept,
+                    "location": loc,
+                    "purchase_date": p_date,
+                    "purchase_cost": p_cost,
+                    "warranty_months": w_months,
+                    "specs": specs,
+                    "notes": notes,
+                }
                 cf_json = json.dumps(row_cf, ensure_ascii=False)
-                ins_cols = active_cols + ["custom_fields_json"]
+                ins_cols = list(active_cols)
+                ins_vals = [ins_val_map[c] for c in active_cols]
+                if "custom_fields_json" in existing_cols:
+                    ins_cols.append("custom_fields_json")
+                    ins_vals.append(cf_json)
+                if "updated_by" in existing_cols:
+                    ins_cols.append("updated_by")
+                    ins_vals.append(operator)
                 col_sql = ", ".join(f"`{c}`" for c in ins_cols)
                 ph_sql = ", ".join(["%s"] * len(ins_cols))
-                ins_vals = [val_map[c] for c in active_cols] + [cf_json]
                 aid = execute(f"INSERT INTO assets ({col_sql}) VALUES ({ph_sql})", tuple(ins_vals))
                 created += 1
                 write_log(aid, tag, "批量导入", operator, emp_name, note=f"来源文件: {filename}")

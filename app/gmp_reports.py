@@ -122,8 +122,12 @@ def get_gmp_stats() -> Dict[str, Any]:
 
 
 def generate_gmp_template() -> bytes:
-    headers = [label for _, label in GMP_FIELD_DEFS]
-    sample = {
+    from app.services import _get_cf_defs
+
+    fields = active_gmp_fields()
+    cf_defs = _get_cf_defs("gmp")
+    headers = [label for _, label in fields] + [d["label"] for d in cf_defs]
+    sample_all = {
         "hostname": "WX-GMP-HPLC01",
         "ip地址": "10.10.20.31",
         "计算机资产号": "FA2612000101",
@@ -154,6 +158,7 @@ def generate_gmp_template() -> bytes:
         "设置防删除": "是",
         "SCCM状态": "已纳管",
     }
+    sample = {h: sample_all.get(h, "") for h in headers}
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         pd.DataFrame([sample], columns=headers).to_excel(writer, sheet_name="GMP台账导入模板", index=False)
@@ -238,60 +243,146 @@ def export_gmp_excel() -> Dict[str, Any]:
 
 
 def import_gmp_file(filename: str, content: bytes, operator: str) -> Dict[str, Any]:
+    import json
+    from app.db import quote_ident
+    from app.services import _get_cf_defs
+
     if filename.lower().endswith(".csv"):
         df = pd.read_csv(io.BytesIO(content), dtype=str).fillna("")
     else:
         df = pd.read_excel(io.BytesIO(content), dtype=str).fillna("")
 
-    rename_map = {}
+    if len(df) > 10000:
+        raise ValueError("单次导入最多支持 10,000 行，请分批导入")
+
+    existing_cols = set(existing_columns("gmp_assets"))
+    active_fields = [f for f in WRITABLE_FIELDS if f in existing_cols]
+    has_cf_col = "custom_fields_json" in existing_cols
+    cf_defs = _get_cf_defs("gmp")
+
+    rename_map: Dict[Any, str] = {}
+    used_targets = set()
+    cf_col_map: Dict[Any, str] = {}
     for col in df.columns:
         key = str(col).strip().lower()
-        if key in GMP_HEADER_MAP:
-            rename_map[col] = GMP_HEADER_MAP[key]
+        target = GMP_HEADER_MAP.get(key)
+        if target and target in existing_cols and target not in used_targets:
+            rename_map[col] = target
+            used_targets.add(target)
+        elif not target:
+            for d in cf_defs:
+                if key in (d["label"].strip().lower(), d["field_key"].strip().lower(), f"cf:{d['field_key']}".lower()):
+                    cf_col_map[col] = d["field_key"]
+                    break
     df = df.rename(columns=rename_map)
 
     if "asset_tag" not in df.columns:
         raise ValueError("未找到「计算机资产号」列，请先下载 GMP 导入模板核对表头。")
 
+    present_core_cols = [f for f in active_fields if f in df.columns]
+    default_flags = {
+        "is_vendor_pc": "否",
+        "is_gmp": "是",
+        "hide_recycle_bin": "否",
+        "has_usb_permission": "否",
+        "no_local_admin": "是",
+        "anti_delete_enabled": "是",
+    }
+
     created = 0
     updated = 0
     errors: List[str] = []
 
+    def _cell_str(row_obj: Any, col_name: Any) -> str:
+        val = row_obj.get(col_name, "")
+        if isinstance(val, pd.Series):
+            val = val.iloc[0] if len(val) else ""
+        return str(val).strip()
+
     for idx, row in df.iterrows():
-        tag = str(row.get("asset_tag", "")).strip()
+        tag = _cell_str(row, "asset_tag")
         if not tag:
             continue
-        vals: Dict[str, str] = {}
-        for f in WRITABLE_FIELDS:
-            v = str(row.get(f, "")).strip()
-            vals[f] = v
-        vals["is_vendor_pc"] = vals["is_vendor_pc"] or "否"
-        vals["is_gmp"] = vals["is_gmp"] or "是"
-        vals["hide_recycle_bin"] = vals["hide_recycle_bin"] or "否"
-        vals["has_usb_permission"] = vals["has_usb_permission"] or "否"
-        vals["no_local_admin"] = vals["no_local_admin"] or "是"
-        vals["anti_delete_enabled"] = vals["anti_delete_enabled"] or "是"
+        row_cf: Dict[str, Any] = {}
+        for src_col, cf_key in cf_col_map.items():
+            v = _cell_str(row, src_col)
+            if v != "":
+                row_cf[cf_key] = v
 
         try:
-            existing = query_one("SELECT id FROM gmp_assets WHERE asset_tag=%s", (tag,))
+            existing = query_one(
+                f"SELECT id{', custom_fields_json' if has_cf_col else ''} FROM gmp_assets WHERE asset_tag=%s",
+                (tag,),
+            )
             if existing:
-                set_clause = ", ".join(f"{f}=%s" for f in WRITABLE_FIELDS)
-                params = [vals[f] for f in WRITABLE_FIELDS] + [operator, operator, existing["id"]]
-                execute(
-                    f"UPDATE gmp_assets SET {set_clause}, updated_by=%s, last_modified_by=%s, last_modified_at=NOW() WHERE id=%s",
-                    tuple(params),
-                )
+                upd_cols: List[str] = []
+                upd_vals: List[Any] = []
+                for f in present_core_cols:
+                    if f == "asset_tag":
+                        continue
+                    v = _cell_str(row, f)
+                    if v != "":
+                        upd_cols.append(f"{quote_ident(f)}=%s")
+                        upd_vals.append(v)
+                if has_cf_col and row_cf:
+                    merged_cf: Dict[str, Any] = {}
+                    if existing.get("custom_fields_json"):
+                        try:
+                            parsed = json.loads(existing["custom_fields_json"])
+                            if isinstance(parsed, dict):
+                                merged_cf.update(parsed)
+                        except Exception:
+                            pass
+                    merged_cf.update(row_cf)
+                    upd_cols.append("custom_fields_json=%s")
+                    upd_vals.append(json.dumps(merged_cf, ensure_ascii=False))
+                if upd_cols:
+                    set_clause = ", ".join(upd_cols)
+                    upd_vals.extend([operator, operator, existing["id"]])
+                    execute(
+                        f"UPDATE gmp_assets SET {set_clause}, updated_by=%s, last_modified_by=%s, last_modified_at=NOW() WHERE id=%s",
+                        tuple(upd_vals),
+                    )
+                    write_log(
+                        existing["id"],
+                        tag,
+                        "GMP批量更新",
+                        operator,
+                        _cell_str(row, "system_owner_name") if "system_owner_name" in df.columns else "",
+                        scope="gmp",
+                        note=f"来源: {filename}",
+                    )
                 updated += 1
             else:
-                cols = ", ".join(WRITABLE_FIELDS)
-                placeholders = ", ".join(["%s"] * len(WRITABLE_FIELDS))
-                params = [vals[f] for f in WRITABLE_FIELDS] + [operator, operator]
+                ins_cols = list(active_fields)
+                vals: Dict[str, Any] = {}
+                for f in active_fields:
+                    v = _cell_str(row, f) if f in df.columns else ""
+                    if not v and f in default_flags:
+                        v = default_flags[f]
+                    vals[f] = v
+                vals["asset_tag"] = tag
+                params: List[Any] = [vals[f] for f in ins_cols]
+                if has_cf_col:
+                    ins_cols.append("custom_fields_json")
+                    params.append(json.dumps(row_cf, ensure_ascii=False))
+                cols_sql = ", ".join(quote_ident(c) for c in ins_cols)
+                placeholders = ", ".join(["%s"] * len(ins_cols))
+                params.extend([operator, operator])
                 gid = execute(
-                    f"INSERT INTO gmp_assets ({cols}, updated_by, last_modified_by, last_modified_at) VALUES ({placeholders}, %s, %s, NOW())",
+                    f"INSERT INTO gmp_assets ({cols_sql}, updated_by, last_modified_by, last_modified_at) VALUES ({placeholders}, %s, %s, NOW())",
                     tuple(params),
                 )
                 created += 1
-                write_log(gid, tag, "GMP导入", operator, vals.get("system_owner_name", ""), note=f"来源: {filename}")
+                write_log(
+                    gid,
+                    tag,
+                    "GMP导入",
+                    operator,
+                    vals.get("system_owner_name", ""),
+                    scope="gmp",
+                    note=f"来源: {filename}",
+                )
         except Exception as exc:
             errors.append(f"第 {idx + 2} 行 ({tag}): {exc}")
 
