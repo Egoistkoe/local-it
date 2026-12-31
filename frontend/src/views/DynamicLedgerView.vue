@@ -4,11 +4,16 @@
       :rows="flatRows"
       :columns="columns"
       :total="total"
+      :page="page"
+      :page-size="pageSize"
+      :save-row="saveDynRow"
       :loading="loading"
       :can-write="store.canWrite"
       :is-admin="store.isAdmin"
       :action-width="112"
-      @search="(q) => { query = q; load() }"
+      @search="(q) => { query = q; page = 1; load() }"
+      @update:page="(p) => { page = p; load() }"
+      @update:page-size="(ps) => { pageSize = ps; page = 1; load() }"
       @refresh="load"
       @create="openCreate"
       @cell-save="onCellSave"
@@ -157,8 +162,7 @@ async function scanAnchorCode() {
     placeholder: '扫入固资号或 SN 自动带出主资产信息...',
   })
   if (!code) return
-  dynForm.asset_tag = code
-  await lookupMasterAsset(true)
+  await lookupMasterAsset(true, code)
 }
 
 const route = useRoute()
@@ -169,6 +173,8 @@ const modKey = computed(() => String(route.params.key || ''))
 const rawItems = ref<any[]>([])
 const layoutCols = ref<any[]>([])
 const total = ref(0)
+const page = ref(1)
+const pageSize = ref(50)
 const loading = ref(false)
 const query = ref('')
 
@@ -265,10 +271,11 @@ function applyMasterToDyn(asset: Record<string, any>, overwrite = false) {
   lastFilledLabels.value = filled
 }
 
-async function lookupMasterAsset(forceNotify = false) {
+async function lookupMasterAsset(forceNotify = false, directQuery = '') {
+  const dq = String(directQuery || '').trim()
   const tag = String(dynForm.asset_tag || '').trim()
   const sn = findSnInputVal()
-  if (!tag && !sn) {
+  if (!dq && !tag && !sn) {
     resolvedAnchor.value = null
     lastFilledLabels.value = []
     if (forceNotify) msg.info('请先输入固资号或 SN 码')
@@ -276,14 +283,18 @@ async function lookupMasterAsset(forceNotify = false) {
   }
   lookingUp.value = true
   try {
-    const res = await api(`/api/assets/lookup?asset_tag=${encodeURIComponent(tag)}&serial_number=${encodeURIComponent(sn)}`)
+    const url = dq
+      ? `/api/assets/lookup?q=${encodeURIComponent(dq)}`
+      : `/api/assets/lookup?asset_tag=${encodeURIComponent(tag)}&serial_number=${encodeURIComponent(sn)}&q=${encodeURIComponent(tag || sn)}`
+    const res = await api(url)
     if (res?.found && res.asset) {
       resolvedAnchor.value = res.asset
-      applyMasterToDyn(res.asset, forceNotify)
+      applyMasterToDyn(res.asset, forceNotify || Boolean(dq))
       if (forceNotify) {
         msg.success(`已匹配主资产 ${res.asset.asset_tag}，自动带出 ${lastFilledLabels.value.length} 项字段`)
       }
     } else {
+      if (dq && !dynForm.asset_tag) dynForm.asset_tag = dq
       resolvedAnchor.value = null
       lastFilledLabels.value = []
       if (forceNotify) msg.warning('未在资产台账中匹配到该固资号或 SN 码')
@@ -352,7 +363,7 @@ async function load() {
   try {
     const [lay, rec] = await Promise.all([
       api(`/api/layouts/${modKey.value}`),
-      api(`/api/ledgers/${modKey.value}/records?q=${encodeURIComponent(query.value)}&page=1&page_size=200`),
+      api(`/api/ledgers/${modKey.value}/records?q=${encodeURIComponent(query.value)}&page=${page.value}&page_size=${pageSize.value}`),
     ])
     layoutCols.value = Array.isArray(lay) ? lay : []
     rawItems.value = rec.items || []
@@ -361,17 +372,23 @@ async function load() {
   finally { loading.value = false }
 }
 
-async function onCellSave({ row, field }: { row: any; field: string }) {
-  if (field.startsWith('ref__')) return
+async function saveDynRow(row: any, fields: string[] = []) {
   const cf: Record<string, any> = {}
   for (const [k, v] of Object.entries(row)) {
     if (k === 'id' || k === 'asset_tag' || k === 'linked_asset' || k.startsWith('_') || k.startsWith('ref__')) continue
     cf[k] = v == null ? '' : String(v)
   }
+  await jsonPut(`/api/ledgers/${modKey.value}/records/${row.id}`, { asset_tag: row.asset_tag, custom_fields: cf })
+  if (fields.some((f) => f === 'asset_tag' || f === 'serial_number' || f === 'sn')) {
+    load()
+  }
+}
+
+async function onCellSave({ row, field }: { row: any; field: string }) {
+  if (field.startsWith('ref__')) return
   try {
-    await jsonPut(`/api/ledgers/${modKey.value}/records/${row.id}`, { asset_tag: row.asset_tag, custom_fields: cf })
+    await saveDynRow(row, [field])
     msg.success(`已保存 ${row.asset_tag} · ${field}`)
-    if (field === 'asset_tag' || field === 'serial_number' || field === 'sn') load()
   } catch (e: any) { msg.error(e.message); load() }
 }
 
@@ -408,7 +425,7 @@ async function onBatchDelete(ids: number[]) {
   } catch (e: any) { msg.error(e.message) }
 }
 
-watch(modKey, load)
+watch(modKey, () => { page.value = 1; load() })
 onMounted(load)
 </script>
 

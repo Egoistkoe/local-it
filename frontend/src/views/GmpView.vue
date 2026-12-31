@@ -4,12 +4,17 @@
       :rows="flatRows"
       :columns="columns"
       :total="total"
+      :page="page"
+      :page-size="pageSize"
+      :save-row="saveGmpRow"
       :loading="loading"
       :can-write="store.canWrite"
       :is-admin="store.isAdmin"
       :saved-views="savedViews"
       :action-width="112"
-      @search="(q) => { query = q; load() }"
+      @search="(q) => { query = q; page = 1; load() }"
+      @update:page="(p) => { page = p; load() }"
+      @update:page-size="(ps) => { pageSize = ps; page = 1; load() }"
       @view-change="onViewChange"
       @refresh="load"
       @create="openCreate"
@@ -187,8 +192,7 @@ async function scanAnchorCode() {
     placeholder: '扫入固资号或 SN 自动带出主资产信息...',
   })
   if (!code) return
-  gmpForm.asset_tag = code
-  await lookupMasterAsset(true)
+  await lookupMasterAsset(true, code)
 }
 
 const store = useAppStore()
@@ -196,6 +200,8 @@ const msg = useMessage()
 const items = ref<any[]>([])
 const layoutItems = ref<any[]>([])
 const total = ref(0)
+const page = ref(1)
+const pageSize = ref(50)
 const loading = ref(false)
 const query = ref('')
 const filterParams = ref('')
@@ -311,10 +317,11 @@ function applyMasterToGmp(asset: Record<string, any>, overwrite = false) {
   lastFilledLabels.value = filled
 }
 
-async function lookupMasterAsset(forceNotify = false) {
+async function lookupMasterAsset(forceNotify = false, directQuery = '') {
+  const dq = String(directQuery || '').trim()
   const tag = String(gmpForm.asset_tag || '').trim()
   const sn = String(gmpForm.serial_number || '').trim()
-  if (!tag && !sn) {
+  if (!dq && !tag && !sn) {
     resolvedAnchor.value = null
     lastFilledLabels.value = []
     if (forceNotify) msg.info('请先输入固资号或 SN 码')
@@ -322,14 +329,18 @@ async function lookupMasterAsset(forceNotify = false) {
   }
   lookingUp.value = true
   try {
-    const res = await api(`/api/assets/lookup?asset_tag=${encodeURIComponent(tag)}&serial_number=${encodeURIComponent(sn)}`)
+    const url = dq
+      ? `/api/assets/lookup?q=${encodeURIComponent(dq)}`
+      : `/api/assets/lookup?asset_tag=${encodeURIComponent(tag)}&serial_number=${encodeURIComponent(sn)}&q=${encodeURIComponent(tag || sn)}`
+    const res = await api(url)
     if (res?.found && res.asset) {
       resolvedAnchor.value = res.asset
-      applyMasterToGmp(res.asset, forceNotify)
+      applyMasterToGmp(res.asset, forceNotify || Boolean(dq))
       if (forceNotify) {
         msg.success(`已匹配主资产 ${res.asset.asset_tag}，带出 ${lastFilledLabels.value.length} 项字段`)
       }
     } else {
+      if (dq && !gmpForm.asset_tag) gmpForm.asset_tag = dq
       resolvedAnchor.value = null
       lastFilledLabels.value = []
       if (forceNotify) msg.warning('未在资产台账中匹配到该固资号或 SN 码')
@@ -442,6 +453,7 @@ function onViewChange(k: string) {
   else if (k === 'vendor') filterParams.value = '&is_vendor_pc=是'
   else if (k === 'usb') filterParams.value = '&has_usb_permission=是'
   else filterParams.value = ''
+  page.value = 1
   load()
 }
 
@@ -450,7 +462,7 @@ async function load() {
   try {
     const [lay, d] = await Promise.all([
       api('/api/layouts/gmp'),
-      api(`/api/gmp?q=${encodeURIComponent(query.value)}${filterParams.value}&page=1&page_size=200`),
+      api(`/api/gmp?q=${encodeURIComponent(query.value)}${filterParams.value}&page=${page.value}&page_size=${pageSize.value}`),
     ])
     layoutItems.value = Array.isArray(lay) ? lay : []
     items.value = d.items || []
@@ -459,8 +471,7 @@ async function load() {
   finally { loading.value = false }
 }
 
-async function onCellSave({ row, field }: { row: any; field: string }) {
-  if (field.startsWith('ref__')) return
+async function saveGmpRow(row: any, fields: string[] = []) {
   const payload: Record<string, any> = {}
   const mergedCf: Record<string, any> = { ...(row.custom_fields || {}) }
   for (const [k, v] of Object.entries(row)) {
@@ -472,11 +483,19 @@ async function onCellSave({ row, field }: { row: any; field: string }) {
     }
   }
   payload.custom_fields = mergedCf
+  await jsonPut(`/api/gmp/${row.id}`, payload)
+  row.custom_fields = mergedCf
+  if (fields.some((f) => f === 'asset_tag' || f === 'serial_number')) {
+    load()
+  }
+}
+
+async function onCellSave({ row, field }: { row: any; field: string }) {
+  if (field.startsWith('ref__')) return
   try {
-    await jsonPut(`/api/gmp/${row.id}`, payload)
+    await saveGmpRow(row, [field])
     const label = columns.value.find((c) => c.field === field)?.title || field
     msg.success(`GMP 记录 ${row.asset_tag} · ${label} 已保存`)
-    if (field === 'asset_tag' || field === 'serial_number') load()
   } catch (e: any) {
     msg.error('保存失败：' + e.message)
     load()

@@ -37,11 +37,35 @@
       <div class="sys-head">
         <div>
           <h3 class="sys-title">字段级变更审计</h3>
-          <p class="sys-desc">不可篡改的操作与字段差异记录（最新 100 条）</p>
+          <p class="sys-desc">不可篡改的操作与字段差异记录（共 {{ logTotal }} 条，每页 {{ logPageSize }} 条）</p>
         </div>
-        <n-button size="small" secondary @click="load">刷新</n-button>
+        <n-space class="sys-actions">
+          <n-input
+            v-model:value="logQ"
+            size="small"
+            clearable
+            placeholder="搜索资产号 / 操作人 / 详情..."
+            class="sys-search-inp"
+            @keyup.enter="() => { logPage = 1; load() }"
+            @clear="() => { logPage = 1; load() }"
+          />
+          <n-button size="small" secondary @click="() => { logPage = 1; load() }">查询</n-button>
+          <n-button size="small" secondary @click="load">刷新</n-button>
+        </n-space>
       </div>
       <n-data-table :columns="logCols" :data="rows" size="small" :bordered="false" :loading="loading" :scroll-x="720" />
+      <div v-if="logTotal > logPageSize" class="sys-pager">
+        <n-pagination
+          v-model:page="logPage"
+          v-model:page-size="logPageSize"
+          :item-count="logTotal"
+          :page-sizes="[50, 100, 200]"
+          show-size-picker
+          size="small"
+          @update:page="load"
+          @update:page-size="() => { logPage = 1; load() }"
+        />
+      </div>
     </div>
 
     <!-- 3. Imports & Reports -->
@@ -52,10 +76,10 @@
           <p class="sys-desc">按目标台账下载导入模板、上传 Excel 批量导入，或一键生成周报/月报/全量报表</p>
         </div>
         <n-space>
-          <n-button size="small" type="primary" @click="exportRep('all')">导出全量资产</n-button>
-          <n-button size="small" secondary @click="exportRep('weekly')">近 7 天周报</n-button>
-          <n-button size="small" secondary @click="exportRep('monthly')">本月月报</n-button>
-          <n-button size="small" secondary @click="exportRep('annual')">年度报表</n-button>
+          <n-button size="small" type="primary" @click="exportRep('full_ledger')">导出全量资产</n-button>
+          <n-button size="small" secondary @click="exportRep('weekly_report')">近 7 天周报</n-button>
+          <n-button size="small" secondary @click="exportRep('monthly_report')">本月月报</n-button>
+          <n-button size="small" secondary @click="exportRep('annual_report')">年度报表</n-button>
         </n-space>
       </div>
 
@@ -99,6 +123,26 @@
               </n-space>
             </template>
           </n-modal>
+
+          <n-modal v-model:show="showResetPwdModal" preset="card" :title="`重置「${resetPwdTarget?.username || ''}」密码`" style="width: min(420px, 94vw)">
+            <n-form label-placement="top" @submit.prevent="submitResetPwd">
+              <n-form-item label="新密码（至少 6 位）">
+                <n-input
+                  v-model:value="resetPwdValue"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="输入新密码（至少 6 位）"
+                  @keyup.enter="submitResetPwd"
+                />
+              </n-form-item>
+            </n-form>
+            <template #footer>
+              <n-space justify="end">
+                <n-button @click="showResetPwdModal = false">取消</n-button>
+                <n-button type="primary" :loading="resetPwdSaving" @click="submitResetPwd">确认重置</n-button>
+              </n-space>
+            </template>
+          </n-modal>
         </n-tab-pane>
 
         <!-- Tab 2: Change Password -->
@@ -131,7 +175,7 @@
               </n-form-item>
               <n-form-item label="企业 Logo">
                 <n-space align="center">
-                  <input ref="logoFileRef" type="file" accept="image/*" style="display: none" @change="uploadLogo" />
+                  <input ref="logoFileRef" type="file" accept="image/png,image/jpeg,image/webp" style="display: none" @change="uploadLogo" />
                   <n-button size="small" secondary @click="logoFileRef?.click()">上传 Logo</n-button>
                   <n-button v-if="store.brand.logo_url" size="small" quaternary type="error" @click="deleteLogo">移除 Logo</n-button>
                 </n-space>
@@ -167,7 +211,7 @@
                 <n-input v-model:value="ldapForm.operator_group_dn" placeholder="CN=IT-Onsite,OU=Groups,DC=corp,DC=example,DC=com" />
               </n-form-item>
               <n-form-item label="非组内默认角色">
-                <n-select v-model:value="ldapForm.default_role" :options="roleOptions" style="width: 200px" />
+                <n-select v-model:value="ldapForm.default_role" :options="ldapDefaultRoleOptions" style="width: 240px" />
               </n-form-item>
               <n-space>
                 <n-button type="primary" @click="saveLdap">保存 LDAP 配置</n-button>
@@ -221,7 +265,7 @@
 import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  NButton, NDataTable, NForm, NFormItem, NInput, NModal, NSelect,
+  NButton, NDataTable, NForm, NFormItem, NInput, NModal, NPagination, NSelect,
   NSpace, NSwitch, NTabPane, NTabs, useDialog, useMessage,
 } from 'naive-ui'
 import { api, apiDelete, jsonPost, jsonPut } from '@/api/client'
@@ -237,6 +281,10 @@ const section = computed(() => String(route.params.section || 'settings'))
 const rows = ref<any[]>([])
 const loading = ref(false)
 const empQ = ref('')
+const logQ = ref('')
+const logPage = ref(1)
+const logPageSize = ref(100)
+const logTotal = ref(0)
 const showEmpModal = ref(false)
 const empForm = reactive({ employee_no: '', name: '', department: '', email: '', phone: '' })
 
@@ -261,13 +309,17 @@ const templateUrl = computed(() => {
 const settingTab = ref(store.isAdmin ? 'users' : 'password')
 const adminUsers = ref<any[]>([])
 const showUserModal = ref(false)
+const showResetPwdModal = ref(false)
+const resetPwdTarget = ref<any>(null)
+const resetPwdValue = ref('')
+const resetPwdSaving = ref(false)
 const userForm = reactive({ username: '', display_name: '', password: '', role: 'operator' })
 const pwdForm = reactive({ old_password: '', new_password: '' })
 const brandForm = reactive({ site_name: '', site_subtitle: '', footer_text: '' })
 const logoFileRef = ref<HTMLInputElement | null>(null)
 const ldapForm = reactive({
   enabled: false, server_url: '', domain: '', base_dn: '', bind_dn: '',
-  bind_password: '', operator_group_dn: '', default_role: 'auditor',
+  bind_password: '', operator_group_dn: '', default_role: 'none',
 })
 const aiForm = reactive({
   llm_base_url: '', llm_api_key: '', llm_model: '', system_prompt: '',
@@ -280,13 +332,33 @@ const roleOptions = [
   { label: '只读审计员 (auditor)', value: 'auditor' },
 ]
 
-const empCols = [
-  { title: '工号', key: 'employee_no', width: 120 },
-  { title: '姓名', key: 'name', width: 120 },
-  { title: '部门', key: 'department', width: 160 },
-  { title: '邮箱', key: 'email' },
-  { title: '状态', key: 'status', width: 90 },
+const ldapDefaultRoleOptions = [
+  { label: '拒绝访问 (none · 推荐)', value: 'none' },
+  { label: '只读审计员 (auditor)', value: 'auditor' },
+  { label: '现场操作员 (operator)', value: 'operator' },
 ]
+
+const empCols = computed(() => {
+  const cols: any[] = [
+    { title: '工号', key: 'employee_no', width: 110 },
+    { title: '姓名', key: 'name', width: 110 },
+    { title: '部门', key: 'department', width: 140 },
+    { title: '电话', key: 'phone', width: 130, render: (r: any) => r.phone || '—' },
+    { title: '邮箱', key: 'email', ellipsis: { tooltip: true } },
+    { title: '状态', key: 'status', width: 80 },
+  ]
+  if (store.canWrite) {
+    cols.push({
+      title: '操作',
+      key: 'ops',
+      width: 90,
+      align: 'center' as const,
+      render: (r: any) =>
+        h(NButton, { size: 'tiny', type: 'error', secondary: true, onClick: () => deleteEmp(r) }, () => '删除'),
+    })
+  }
+  return cols
+})
 const logCols = [
   { title: '时间', key: 'created_at', width: 160, render: (r: any) => String(r.created_at || '').replace('T', ' ').slice(0, 16) },
   { title: '操作人', key: 'operator', width: 100 },
@@ -351,7 +423,9 @@ async function load() {
     if (section.value === 'employees') {
       rows.value = await api(`/api/employees?q=${encodeURIComponent(empQ.value)}`)
     } else if (section.value === 'logs') {
-      rows.value = (await api('/api/logs?limit=100')).items || []
+      const res = await api(`/api/logs?page=${logPage.value}&page_size=${logPageSize.value}&q=${encodeURIComponent(logQ.value)}`)
+      rows.value = res.items || []
+      logTotal.value = Number(res.total || rows.value.length)
     } else if (section.value === 'reports') {
       rows.value = await api('/api/reports/history')
     } else {
@@ -366,7 +440,10 @@ async function load() {
 
 async function loadSettingsData() {
   if (!store.isAdmin) {
-    settingTab.value = 'password'
+    const allowed = store.canWrite ? ['password', 'dicts'] : ['password']
+    if (!allowed.includes(settingTab.value)) {
+      settingTab.value = 'password'
+    }
     return
   }
   if (settingTab.value === 'users') {
@@ -379,7 +456,8 @@ async function loadSettingsData() {
     Object.assign(ldapForm, {
       enabled: !!l.enabled, server_url: l.server_url || '', domain: l.domain || '',
       base_dn: l.base_dn || '', bind_dn: l.bind_dn || '', bind_password: '',
-      operator_group_dn: l.operator_group_dn || '', default_role: l.default_role || 'auditor',
+      operator_group_dn: l.operator_group_dn || '',
+      default_role: ['none', 'auditor', 'operator'].includes(l.default_role) ? l.default_role : 'none',
     })
   } else if (settingTab.value === 'ai') {
     const a = await api('/api/ai/config').catch(() => ({}))
@@ -405,11 +483,35 @@ async function createEmp() {
   } catch (e: any) { msg.error(e.message) }
 }
 
+function deleteEmp(emp: any) {
+  dialog.warning({
+    title: '删除员工档案',
+    content: `确认删除员工「${emp.name}」${emp.employee_no ? ` (${emp.employee_no})` : ''}？此操作会记录审计日志。`,
+    positiveText: '确认删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await apiDelete(`/api/employees/${emp.id}`)
+        msg.success(`已删除员工「${emp.name}」`)
+        load()
+      } catch (e: any) { msg.error(e.message) }
+    },
+  })
+}
+
 async function exportRep(report_type: string) {
   try {
     const r = await jsonPost('/api/reports/export', { report_type })
     msg.success(`报表已生成：${r.filename}`)
-    load()
+    await load()
+    if (r.url) {
+      const a = document.createElement('a')
+      a.href = r.url
+      a.download = r.filename || ''
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    }
   } catch (e: any) { msg.error(e.message) }
 }
 
@@ -427,7 +529,25 @@ async function doImportFile(e: Event) {
         ? '/api/gmp/import'
         : `/api/ledgers/${importTarget.value}/import`
     const r = await api(url, { method: 'POST', body: fd })
-    msg.success(r.message || `导入完成：新增 ${r.created || 0} 条，更新 ${r.updated || 0} 条`)
+    const summary = r.message || `导入完成：新增 ${r.created || 0} 条，更新 ${r.updated || 0} 条`
+    if (Number(r.error_count || 0) > 0) {
+      const errs = Array.isArray(r.errors) ? r.errors : []
+      dialog.warning({
+        title: `导入部分失败（失败 ${r.error_count} 条）`,
+        content: () =>
+          h('div', { style: 'display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto;' }, [
+            h('div', { style: 'font-weight:600;' }, `${summary}，失败 ${r.error_count} 条`),
+            h(
+              'ul',
+              { style: 'margin:0;padding-left:18px;font-size:12px;line-height:1.6;' },
+              errs.map((errLine: string) => h('li', errLine))
+            ),
+          ]),
+        positiveText: '我知道了',
+      })
+    } else {
+      msg.success(summary)
+    }
   } catch (e: any) {
     msg.error('导入失败：' + e.message)
   } finally {
@@ -447,13 +567,30 @@ async function createUser() {
   } catch (e: any) { msg.error(e.message) }
 }
 
-async function resetUserPwd(u: any) {
-  const np = window.prompt(`为「${u.username}」设置新密码（至少 6 位）：`)
-  if (!np) return
+function resetUserPwd(u: any) {
+  resetPwdTarget.value = u
+  resetPwdValue.value = ''
+  showResetPwdModal.value = true
+}
+
+async function submitResetPwd() {
+  const u = resetPwdTarget.value
+  if (!u) return
+  if (resetPwdValue.value.length < 6) {
+    msg.warning('新密码至少需要 6 位')
+    return
+  }
+  resetPwdSaving.value = true
   try {
-    await jsonPost(`/api/users/${u.id}/password`, { new_password: np })
-    msg.success('密码已重置')
-  } catch (e: any) { msg.error(e.message) }
+    await jsonPost(`/api/users/${u.id}/password`, { new_password: resetPwdValue.value })
+    showResetPwdModal.value = false
+    resetPwdValue.value = ''
+    msg.success(`已重置「${u.username}」的密码`)
+  } catch (e: any) {
+    msg.error(e.message)
+  } finally {
+    resetPwdSaving.value = false
+  }
 }
 
 async function toggleUserRole(u: any) {
@@ -608,6 +745,11 @@ onMounted(load)
   justify-content: space-between;
   gap: 12px;
   margin: 4px 0 14px;
+}
+.sys-pager {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 12px;
 }
 .sub-hint {
   font-size: 12px;
