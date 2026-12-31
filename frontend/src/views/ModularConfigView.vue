@@ -59,13 +59,13 @@
             <div class="mod-card-top">
               <span class="mod-dot" :style="{ background: m.color || '#38bdf8' }" />
               <span class="mod-name truncate">{{ m.name }}</span>
-              <span class="mod-sub-tag">子模块</span>
+              <span class="mod-sub-tag">{{ m.is_builtin ? '内置子模块' : '子模块' }}</span>
               <span v-if="activeScope === m.module_key" class="mod-editing-tag">编辑中</span>
             </div>
             <div class="mod-desc">{{ m.description || m.module_key }}</div>
             <div class="mod-actions" @click.stop>
               <n-button size="tiny" quaternary @click="openModModal(m)">编辑</n-button>
-              <n-button size="tiny" quaternary type="error" @click="deleteModule(m)">删除</n-button>
+              <n-button v-if="!m.is_builtin" size="tiny" quaternary type="error" @click="deleteModule(m)">删除</n-button>
             </div>
           </div>
         </div>
@@ -106,8 +106,8 @@
             <div class="grp-head-actions">
               <n-button size="tiny" type="primary" secondary @click="openAddField(grp.name)">+ 添加字段</n-button>
               <n-button size="tiny" secondary @click="renameGroup(grp.name)">重命名</n-button>
-              <n-button size="tiny" secondary :disabled="gIdx === 0" @click="moveGroup(gIdx, -1)">↑</n-button>
-              <n-button size="tiny" secondary :disabled="gIdx === groupedFields.length - 1" @click="moveGroup(gIdx, 1)">↓</n-button>
+              <n-button size="tiny" secondary :disabled="Boolean(filterQ.trim()) || gIdx === 0" :title="filterQ.trim() ? '清空搜索后可调整分组顺序' : '上移分组'" @click="moveGroup(gIdx, -1)">↑</n-button>
+              <n-button size="tiny" secondary :disabled="Boolean(filterQ.trim()) || gIdx === groupedFields.length - 1" :title="filterQ.trim() ? '清空搜索后可调整分组顺序' : '下移分组'" @click="moveGroup(gIdx, 1)">↓</n-button>
             </div>
           </div>
 
@@ -286,6 +286,25 @@
         </n-space>
       </template>
     </n-modal>
+
+    <!-- Group Add / Rename Modal (Replaces window.prompt) -->
+    <n-modal v-model:show="showGroupModal" preset="card" :title="groupModalMode === 'add' ? '新增字段分组' : '重命名字段分组'" style="width: min(420px, 94vw)">
+      <n-form label-placement="top" @submit.prevent="submitGroupModal">
+        <n-form-item :label="groupModalMode === 'add' ? '新分组名称' : `将分组「${groupModalOldName}」重命名为`">
+          <n-input
+            v-model:value="groupModalValue"
+            placeholder="例如：网络与安全 / 维保与财务"
+            @keyup.enter="submitGroupModal"
+          />
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <n-space justify="end">
+          <n-button @click="showGroupModal = false">取消</n-button>
+          <n-button type="primary" @click="submitGroupModal">确认</n-button>
+        </n-space>
+      </template>
+    </n-modal>
   </div>
 </template>
 
@@ -327,6 +346,11 @@ const editFieldForm = reactive({
 const showRefModal = ref(false)
 const masterAssetFields = ref<any[]>([])
 const selectedRefKeys = ref<string[]>([])
+
+const showGroupModal = ref(false)
+const groupModalMode = ref<'add' | 'rename'>('add')
+const groupModalOldName = ref('')
+const groupModalValue = ref('')
 
 const assetCategoryOptions = computed(() => {
   const catItem = layoutItems.value.find((x) => x.key === 'category')
@@ -413,10 +437,20 @@ function toggleVisible(f: any) {
 
 function moveField(key: string, delta: number) {
   const idx = layoutItems.value.findIndex((x) => x.key === key)
-  const target = idx + delta
-  if (idx < 0 || target < 0 || target >= layoutItems.value.length) return
-  const [item] = layoutItems.value.splice(idx, 1)
-  layoutItems.value.splice(target, 0, item)
+  if (idx < 0) return
+  const groupName = layoutItems.value[idx].group || '默认分组'
+  // Swap only with adjacent field inside the same group
+  const sameGroupIndices: number[] = []
+  layoutItems.value.forEach((x, i) => {
+    if ((x.group || '默认分组') === groupName) sameGroupIndices.push(i)
+  })
+  const posInGroup = sameGroupIndices.indexOf(idx)
+  const targetPos = posInGroup + delta
+  if (posInGroup < 0 || targetPos < 0 || targetPos >= sameGroupIndices.length) return
+  const swapIdx = sameGroupIndices[targetPos]
+  const tmp = layoutItems.value[idx]
+  layoutItems.value[idx] = layoutItems.value[swapIdx]
+  layoutItems.value[swapIdx] = tmp
   dirty.value = true
 }
 
@@ -516,28 +550,53 @@ async function applyRefColumns() {
 }
 
 function addGroup() {
-  const name = window.prompt('请输入新分组名称（例如：网络与安全）：')
-  if (!name?.trim()) return
-  openAddField(name.trim())
+  groupModalMode.value = 'add'
+  groupModalOldName.value = ''
+  groupModalValue.value = ''
+  showGroupModal.value = true
 }
 
 function renameGroup(oldName: string) {
-  const next = window.prompt('重命名分组：', oldName)
-  if (!next?.trim() || next.trim() === oldName) return
-  for (const item of layoutItems.value) {
-    if ((item.group || '默认分组') === oldName) item.group = next.trim()
+  groupModalMode.value = 'rename'
+  groupModalOldName.value = oldName
+  groupModalValue.value = oldName
+  showGroupModal.value = true
+}
+
+function submitGroupModal() {
+  const next = groupModalValue.value.trim()
+  if (!next) {
+    msg.warning('分组名称不能为空')
+    return
   }
-  dirty.value = true
+  showGroupModal.value = false
+  if (groupModalMode.value === 'add') {
+    openAddField(next)
+  } else if (next !== groupModalOldName.value) {
+    for (const item of layoutItems.value) {
+      if ((item.group || '默认分组') === groupModalOldName.value) item.group = next
+    }
+    dirty.value = true
+  }
 }
 
 function moveGroup(gIdx: number, delta: number) {
-  const names = groupedFields.value.map((g) => g.name)
+  if (filterQ.value.trim()) {
+    msg.info('请先清空搜索词后再调整分组顺序')
+    return
+  }
+  // Always operate on the full unfiltered group order to guarantee zero dropped fields
+  const allNames: string[] = []
+  for (const x of layoutItems.value) {
+    const g = x.group || '默认分组'
+    if (!allNames.includes(g)) allNames.push(g)
+  }
   const target = gIdx + delta
-  if (target < 0 || target >= names.length) return
-  const [nm] = names.splice(gIdx, 1)
-  names.splice(target, 0, nm)
+  if (target < 0 || target >= allNames.length) return
+  const [nm] = allNames.splice(gIdx, 1)
+  allNames.splice(target, 0, nm)
   const reordered: any[] = []
-  for (const n of names) {
+  for (const n of allNames) {
     reordered.push(...layoutItems.value.filter((x) => (x.group || '默认分组') === n))
   }
   layoutItems.value = reordered
