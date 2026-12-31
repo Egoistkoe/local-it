@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 import os
 import queue
@@ -126,6 +127,38 @@ def execute(sql: str, params: Optional[tuple] = None) -> int:
         _release_conn(conn)
 
 
+@contextmanager
+def transaction():
+    """Transactional DB context manager ensuring atomic multi-step updates + audit logs."""
+    conn = get_conn()
+    broken = False
+    try:
+        conn.autocommit(False)
+        conn.begin()
+        with conn.cursor() as cur:
+            yield cur
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            broken = True
+        raise
+    finally:
+        if not broken:
+            try:
+                conn.autocommit(True)
+            except Exception:
+                broken = True
+        if broken:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = None
+        _release_conn(conn)
+
+
 def _norm_val(v: Any) -> str:
     if v is None:
         return ""
@@ -179,28 +212,31 @@ def write_log(
     note: str = "",
     scope: str = "asset",
     changes: Optional[List[Dict[str, str]]] = None,
+    cur: Any = None,
 ) -> None:
     if changes and not note:
         note = "；".join(f"{c['field']}: {c['old']} → {c['new']}" for c in changes)[:490]
-    execute(
-        """
+    sql = """
         INSERT INTO asset_logs
             (scope, asset_id, asset_tag, action, operator, target_employee, before_json, after_json, changes_json, note)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """,
-        (
-            scope,
-            asset_id,
-            asset_tag,
-            action,
-            operator,
-            target_employee or "",
-            json.dumps(before_obj, ensure_ascii=False, default=str) if before_obj is not None else None,
-            json.dumps(after_obj, ensure_ascii=False, default=str) if after_obj is not None else None,
-            json.dumps(changes, ensure_ascii=False) if changes else None,
-            note or "",
-        ),
+        """
+    params = (
+        scope,
+        asset_id,
+        asset_tag,
+        action,
+        operator,
+        target_employee or "",
+        json.dumps(before_obj, ensure_ascii=False, default=str) if before_obj is not None else None,
+        json.dumps(after_obj, ensure_ascii=False, default=str) if after_obj is not None else None,
+        json.dumps(changes, ensure_ascii=False) if changes else None,
+        note or "",
     )
+    if cur is not None:
+        cur.execute(sql, params)
+    else:
+        execute(sql, params)
 
 
 def _ensure_column(cur, table: str, column: str, definition: str) -> None:

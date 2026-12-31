@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import Cookie, Depends, HTTPException
+from fastapi import Cookie, Depends, Header, HTTPException
 
 from app.config import DATA_DIR
 
@@ -46,23 +46,56 @@ SESSION_TTL = int(os.getenv("SESSION_TTL_SECONDS", str(60 * 60 * 8)))
 class LoginRateLimiter:
     """In-memory thread-safe login rate limiter to prevent brute-force & AD lockout."""
 
-    def __init__(self, max_attempts: int = 5, window_seconds: int = 600, lock_seconds: int = 600):
+    def __init__(self, max_attempts: int = 5, window_seconds: int = 600, lock_seconds: int = 600, max_keys: int = 4096):
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
         self.lock_seconds = lock_seconds
+        self.max_keys = max_keys
         self._lock = threading.Lock()
         self._failures: Dict[str, List[float]] = {}
         self._locked_until: Dict[str, float] = {}
+        self._last_prune: float = 0.0
 
     def _keys(self, client_ip: str, username: str) -> Tuple[str, str]:
         ip = (client_ip or "unknown").strip()
         user = (username or "").strip().lower()
         return f"ip_user:{ip}:{user}", f"ip:{ip}"
 
+    def prune_expired(self, now: Optional[float] = None) -> None:
+        ts = time.time() if now is None else now
+        cutoff = ts - self.window_seconds
+        with self._lock:
+            self._prune_locked(ts, cutoff)
+
+    def _prune_locked(self, now: float, cutoff: float) -> None:
+        expired_locks = [k for k, until in self._locked_until.items() if until <= now]
+        for k in expired_locks:
+            self._locked_until.pop(k, None)
+        empty_failures = []
+        for k, arr in self._failures.items():
+            kept = [t for t in arr if t >= cutoff]
+            if kept:
+                self._failures[k] = kept
+            else:
+                empty_failures.append(k)
+        for k in empty_failures:
+            self._failures.pop(k, None)
+        if len(self._failures) > self.max_keys:
+            # Drop oldest entries if flooded by spoofed keys
+            ordered = sorted(self._failures.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)
+            for k, _ in ordered[: len(self._failures) - self.max_keys]:
+                self._failures.pop(k, None)
+        self._last_prune = now
+
+    def _maybe_prune_locked(self, now: float) -> None:
+        if now - self._last_prune >= 60.0 or len(self._failures) > self.max_keys or len(self._locked_until) > self.max_keys:
+            self._prune_locked(now, now - self.window_seconds)
+
     def check_locked(self, client_ip: str, username: str) -> Optional[int]:
         now = time.time()
         pair_key, ip_key = self._keys(client_ip, username)
         with self._lock:
+            self._maybe_prune_locked(now)
             for k in (pair_key, ip_key):
                 until = self._locked_until.get(k, 0.0)
                 if until > now:
@@ -76,6 +109,7 @@ class LoginRateLimiter:
         cutoff = now - self.window_seconds
         pair_key, ip_key = self._keys(client_ip, username)
         with self._lock:
+            self._maybe_prune_locked(now)
             arr = [t for t in self._failures.get(pair_key, []) if t >= cutoff]
             arr.append(now)
             self._failures[pair_key] = arr
@@ -157,8 +191,21 @@ def decode_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
 
 
-def get_current_user(local_it_session: Optional[str] = Cookie(default=None)) -> Dict[str, Any]:
-    payload = decode_session_token(local_it_session)
+def extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+        return parts[1].strip()
+    return None
+
+
+def get_current_user(
+    local_it_session: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    token = local_it_session or extract_bearer_token(authorization)
+    payload = decode_session_token(token)
     if not payload:
         raise HTTPException(status_code=401, detail="请先登录")
 

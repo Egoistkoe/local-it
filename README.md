@@ -3,30 +3,32 @@
 零外网 CDN、面向 4,000–5,000 台终端与现场 IT 运维团队的轻量级资产管理与 Excel 替代台账系统。
 
 ## 核心特性
-- **资产台账全生命周期闭环**：单排极简视图（`全部设备 | 在库可用 | 已领用 | 借用记录 | 维修记录 | 已报废`），行尾一键领用、借出、报修、归还、报废，状态机双向严格联动。
-- **模块化台账引擎（核心锁定 + 自由扩展）**：
-  - `资产台账` 15 个核心联动字段锁定防删，同时开放自由增删自定义扩展字段与排版，实时同步表格、新增抽屉与 Excel 导入导出；
-  - 支持自由新建/删除任意业务台账（如 `GMP 合规台账`、网络设备台账、许可证台账等），自动物理建表/删表。
-- **固资号优先 + SN 码兜底双键弱锚定**：所有业务台账自动批量关联主资产，支持扫码/搜索固资号或 SN 码一键带出并跳转定位主资产。
-- **选项字典（对标 Snipe-IT / GLPI）**：支持在新增抽屉内就地 `+` 存为常用/删除选项，及独立「选项字典」抽屉与系统设置标签页集中管理。
-- **企业级安全与集成**：PBKDF2 密码哈希、`token_version` 即时吊销、登录防爆破限流、SQL 标识符白名单、AD/LDAP 域控认证与员工同步、自定义品牌 Logo、内置可拖拽 AI 助手（支持写操作人工确认）。
-- **终末地工业战术风 UI（Dark / Light 双主题）**：Vue 3 + TypeScript + Naive UI + `vxe-table` 虚拟滚动与行内双击直改 + Excel 批量粘贴。
+- **资产台账全生命周期闭环**：单排极简视图（`全部设备 | 在库可用 | 已领用 | 借用记录 | 维修记录 | 待回收 | 已报废`），行尾一键领用、借出、报修、归还、回收、报废，数据库事务级状态机双向严格联动。
+- **模块化台账引擎（5 核心骨架锁定 + 自由扩展）**：
+  - `资产台账` 仅锁定 5 个核心字段（`固资号`、`SN` 双跨表锚点 + `状态`、`领用人`、`部门` 流转引擎），其余描述列与自定义扩展字段均可自由增删、按设备分类动态展示；
+  - 内置 `资产台账` 与 `GMP 台账` 受保护防误删；支持自由新建/删除业务子台账，自动物理建表/删表，并支持按固资号 / SN 实时引用主资产列 (VLOOKUP)。
+- **固资号优先 + SN 码兜底双键弱锚定**：支持扫码/搜索固资号或 SN 码自动带出主资产信息并跳转定位，支持全端响应式（桌面端 `vxe-table` 真实分页与排序安全粘贴 + 移动端卡片流与底部导航）。
+- **企业级安全与运维**：PBKDF2 密码哈希、Cookie + Bearer 双通道认证、登出即时吊销 `token_version`、可信反代限流防爆破、SVG XSS 阻断、Excel 公式注入中和、JSON 配置原子写入、内置 `mariadb-dump` 自动备份脚本与 AI 助手（写操作 RBAC + TTL 确认）。
 
 ## 技术栈
-- **后端**：Python 3.12 · FastAPI · Uvicorn · PyMySQL（连接池）· Pandas / OpenPyXL · ldap3 · OpenAI SDK
+- **后端**：Python 3.12 · FastAPI · Uvicorn · PyMySQL（连接池 + 事务）· Pandas / OpenPyXL · ldap3 · OpenAI SDK
 - **前端**：Vue 3 · TypeScript · Vite · Pinia · Vue Router · Naive UI · vxe-table
 - **数据库**：MariaDB / MySQL 8
-- **部署**：Docker Compose 多阶段构建单容器（端口 `8095`）
+- **部署**：Docker Compose 多阶段构建单容器（端口 `8095`，内置 `mariadb-client`）
 
 ## 快速启动
 ```bash
 cp .env.example .env
-# 修改 .env 中的数据库连接与初始管理员密码
+# 修改 .env 中的数据库连接与初始管理员密码（请勿沿用默认弱密码）
 docker compose up -d --build
 ```
 启动后访问 `http://<server-ip>:8095`，健康检查接口：`GET /api/health`。
 
-## 运行安全单元测试
+## 自动化测试与数据库备份
 ```bash
-docker exec local-it python -m unittest tests/test_security.py -v
+# 运行全部自动化单元测试
+docker exec local-it python -m unittest discover -s tests -v
+
+# 手动触发一次数据库备份（输出至 /data/backups/local_itam_*.sql.gz）
+docker exec local-it /app/scripts/backup_db.sh
 ```

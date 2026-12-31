@@ -15,6 +15,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends mariadb-client \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
 
@@ -28,4 +32,4 @@ RUN mkdir -p /data /data/reports /data/backups && chmod +x /app/scripts/backup_d
 
 EXPOSE 8095
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8095"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8095", "--no-proxy-headers"]

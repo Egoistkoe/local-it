@@ -1,11 +1,50 @@
 import json
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 REPORTS_DIR = DATA_DIR / "reports"
 AI_CONFIG_PATH = DATA_DIR / "ai_config.json"
+
+_CONFIG_LOCK = threading.RLock()
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    """Atomically write JSON via temp file + fsync + os.replace under a thread lock."""
+    with _CONFIG_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(payload, ensure_ascii=False, indent=2)
+        tmp_path: str = ""
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(path.parent),
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tf:
+                tmp_path = tf.name
+                tf.write(raw)
+                tf.flush()
+                os.fsync(tf.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+
+def _read_json_file(path: Path) -> Any:
+    with _CONFIG_LOCK:
+        return json.loads(path.read_text(encoding="utf-8"))
+
 
 DEFAULT_AI_CONFIG: Dict[str, Any] = {
     "llm_base_url": "",
@@ -21,28 +60,27 @@ DEFAULT_AI_CONFIG: Dict[str, Any] = {
 
 
 def load_ai_config() -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if not AI_CONFIG_PATH.exists():
-        save_ai_config(DEFAULT_AI_CONFIG)
-        return dict(DEFAULT_AI_CONFIG)
-    try:
-        raw = json.loads(AI_CONFIG_PATH.read_text(encoding="utf-8"))
-        merged = dict(DEFAULT_AI_CONFIG)
-        merged.update(raw)
-        return merged
-    except Exception:
-        return dict(DEFAULT_AI_CONFIG)
+    with _CONFIG_LOCK:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if not AI_CONFIG_PATH.exists():
+            save_ai_config(DEFAULT_AI_CONFIG)
+            return dict(DEFAULT_AI_CONFIG)
+        try:
+            raw = _read_json_file(AI_CONFIG_PATH)
+            merged = dict(DEFAULT_AI_CONFIG)
+            if isinstance(raw, dict):
+                merged.update(raw)
+            return merged
+        except Exception:
+            return dict(DEFAULT_AI_CONFIG)
 
 
 def save_ai_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    merged = dict(DEFAULT_AI_CONFIG)
-    merged.update(cfg)
-    AI_CONFIG_PATH.write_text(
-        json.dumps(merged, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    return merged
+    with _CONFIG_LOCK:
+        merged = dict(DEFAULT_AI_CONFIG)
+        merged.update(cfg)
+        _atomic_write_json(AI_CONFIG_PATH, merged)
+        return merged
 
 
 def mask_ai_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -58,19 +96,21 @@ LAYOUTS_PATH = DATA_DIR / "table_layouts.json"
 
 
 def load_layouts() -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if not LAYOUTS_PATH.exists():
-        return {}
-    try:
-        return json.loads(LAYOUTS_PATH.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return {}
+    with _CONFIG_LOCK:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if not LAYOUTS_PATH.exists():
+            return {}
+        try:
+            raw = _read_json_file(LAYOUTS_PATH)
+            return raw if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
 
 
 def save_layouts(layouts: Dict[str, Any]) -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    LAYOUTS_PATH.write_text(json.dumps(layouts, ensure_ascii=False, indent=2), encoding="utf-8")
-    return layouts
+    with _CONFIG_LOCK:
+        _atomic_write_json(LAYOUTS_PATH, layouts)
+        return layouts
 
 
 LDAP_CONFIG_PATH = DATA_DIR / "ldap_config.json"
@@ -90,25 +130,27 @@ DEFAULT_LDAP_CONFIG: Dict[str, Any] = {
 
 
 def load_ldap_config() -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if not LDAP_CONFIG_PATH.exists():
-        save_ldap_config(DEFAULT_LDAP_CONFIG)
-        return dict(DEFAULT_LDAP_CONFIG)
-    try:
-        raw = json.loads(LDAP_CONFIG_PATH.read_text(encoding="utf-8"))
-        merged = dict(DEFAULT_LDAP_CONFIG)
-        merged.update(raw)
-        return merged
-    except Exception:
-        return dict(DEFAULT_LDAP_CONFIG)
+    with _CONFIG_LOCK:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if not LDAP_CONFIG_PATH.exists():
+            save_ldap_config(DEFAULT_LDAP_CONFIG)
+            return dict(DEFAULT_LDAP_CONFIG)
+        try:
+            raw = _read_json_file(LDAP_CONFIG_PATH)
+            merged = dict(DEFAULT_LDAP_CONFIG)
+            if isinstance(raw, dict):
+                merged.update(raw)
+            return merged
+        except Exception:
+            return dict(DEFAULT_LDAP_CONFIG)
 
 
 def save_ldap_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    merged = dict(DEFAULT_LDAP_CONFIG)
-    merged.update(cfg)
-    LDAP_CONFIG_PATH.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-    return merged
+    with _CONFIG_LOCK:
+        merged = dict(DEFAULT_LDAP_CONFIG)
+        merged.update(cfg)
+        _atomic_write_json(LDAP_CONFIG_PATH, merged)
+        return merged
 
 
 def mask_ldap_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -133,21 +175,23 @@ DEFAULT_BRAND_CONFIG: Dict[str, Any] = {
 
 
 def load_brand_config() -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if not BRAND_CONFIG_PATH.exists():
-        return dict(DEFAULT_BRAND_CONFIG)
-    try:
-        raw = json.loads(BRAND_CONFIG_PATH.read_text(encoding="utf-8"))
-        merged = dict(DEFAULT_BRAND_CONFIG)
-        merged.update(raw)
-        return merged
-    except Exception:
-        return dict(DEFAULT_BRAND_CONFIG)
+    with _CONFIG_LOCK:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if not BRAND_CONFIG_PATH.exists():
+            return dict(DEFAULT_BRAND_CONFIG)
+        try:
+            raw = _read_json_file(BRAND_CONFIG_PATH)
+            merged = dict(DEFAULT_BRAND_CONFIG)
+            if isinstance(raw, dict):
+                merged.update(raw)
+            return merged
+        except Exception:
+            return dict(DEFAULT_BRAND_CONFIG)
 
 
 def save_brand_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    merged = dict(DEFAULT_BRAND_CONFIG)
-    merged.update(cfg)
-    BRAND_CONFIG_PATH.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-    return merged
+    with _CONFIG_LOCK:
+        merged = dict(DEFAULT_BRAND_CONFIG)
+        merged.update(cfg)
+        _atomic_write_json(BRAND_CONFIG_PATH, merged)
+        return merged
