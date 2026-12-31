@@ -28,7 +28,7 @@ from app.services import (
     ASSET_ANCHOR_KEYS, ASSET_CORE_LOCKED_KEYS, ASSET_ENGINE_KEYS, ASSET_LABELS, EXCLUDED_AUDIT_KEYS, GMP_LABELS,
     _attach_asset_anchors, _attach_custom_fields, _brand_response, _count_field_usage,
     _default_layout_items, _get_cf_defs, _get_module, _merged_labels, _module_table, _require_module,
-    resolve_ref_value,
+    resolve_master_asset, resolve_ref_value,
 )
 
 router = APIRouter()
@@ -107,7 +107,7 @@ def api_drop_default_field(body: DropFieldBody, user: Dict[str, Any] = Depends(r
         raise HTTPException(status_code=400, detail=f"系统核心字段「{key}」不允许物理删除")
     if scope == "asset" and key in ASSET_CORE_LOCKED_KEYS:
         lbl = ASSET_LABELS.get(key, key)
-        role_desc = "跨表锚定核心键（固资号 / SN）" if key in ASSET_ANCHOR_KEYS else "流转引擎核心键（状态 / 领用人 / 部门）"
+        role_desc = "跨表锚定核心键（固资号 / SN）" if key in ASSET_ANCHOR_KEYS else "流转引擎核心键（状态 / 领用人）"
         raise HTTPException(status_code=400, detail=f"「{lbl}」属于{role_desc}，禁止删除；其余描述字段均可自由增删")
     table = _module_table(scope)
     if scope not in ("asset", "gmp"):
@@ -121,7 +121,7 @@ def api_drop_default_field(body: DropFieldBody, user: Dict[str, Any] = Depends(r
         sample = "、".join(usage["sample_tags"])
         raise HTTPException(
             status_code=400,
-            detail=f"字段「{key}」在台账中仍有 {usage['count']} 条记录包含数据（如：{sample}），请先到台账中清空或删除对应数据后再删除！",
+            detail=f"字段「{key}」在台账中仍有 {usage['count']} 条记录包含数据（如：{sample}），请先到台账中清空或删除对应数据后再删除此字段！",
         )
 
     existing = set(existing_columns(table))
@@ -160,7 +160,10 @@ def api_get_layout(scope: str, _: Dict[str, Any] = Depends(get_current_user)):
         if not k or k in EXCLUDED_AUDIT_KEYS:
             continue
         if s.get("deleted"):
-            if not (scope_clean == "asset" and k in ASSET_CORE_LOCKED_KEYS):
+            is_locked_anchor = (scope_clean == "asset" and k in ASSET_CORE_LOCKED_KEYS) or (
+                scope_clean not in ("asset", "gmp") and k in ASSET_ANCHOR_KEYS
+            )
+            if not is_locked_anchor:
                 deleted_keys.add(k)
                 continue
         # Live VLOOKUP reference columns to master asset table (for non-asset sub-ledgers)
@@ -191,6 +194,9 @@ def api_get_layout(scope: str, _: Dict[str, Any] = Depends(get_current_user)):
             if scope_clean == "asset":
                 item["locked"] = k in ASSET_CORE_LOCKED_KEYS
                 item["lock_role"] = "anchor" if k in ASSET_ANCHOR_KEYS else ("engine" if k in ASSET_ENGINE_KEYS else "")
+            elif scope_clean not in ("asset", "gmp"):
+                item["locked"] = k in ASSET_ANCHOR_KEYS
+                item["lock_role"] = "anchor" if k in ASSET_ANCHOR_KEYS else ""
             item["visible"] = bool(s.get("visible", True))
             if s.get("label"):
                 item["label"] = str(s["label"]).strip()
@@ -249,6 +255,9 @@ def api_save_layout(scope: str, body: LayoutSaveBody, _: Dict[str, Any] = Depend
             if scope == "asset" and k in ASSET_CORE_LOCKED_KEYS:
                 lbl = ASSET_LABELS.get(k, k)
                 raise HTTPException(status_code=400, detail=f"资产核心骨架字段「{lbl}」不允许删除，请改用「隐藏」")
+            if scope not in ("asset", "gmp") and k in ASSET_ANCHOR_KEYS:
+                lbl = it.get("label") or k
+                raise HTTPException(status_code=400, detail=f"业务台账核心锚点字段「{lbl}」不允许删除，请改用「隐藏」")
             usage = _count_field_usage(scope, k)
             if usage["count"] > 0:
                 sample = "、".join(usage["sample_tags"])
@@ -410,15 +419,21 @@ def api_create_module(body: ModuleCreateBody, user: Dict[str, Any] = Depends(req
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="台账名称不能为空")
-    raw_key = body.module_key.strip().lower()
+    reserved_keys = ("asset", "gmp", "dashboard", "employees", "logs", "cfields", "reports", "settings", "system")
+    explicit_key = body.module_key.strip().lower()
+    raw_key = explicit_key
     if not raw_key:
         raw_key = re.sub(r"[^a-z0-9_]", "_", name.lower()).strip("_")
     if not raw_key or not re.match(r"^[a-z][a-z0-9_]{1,40}$", raw_key):
         raw_key = f"mod_{abs(hash(name)) % 1000000}"
-    if raw_key in ("asset", "gmp", "dashboard", "employees", "logs", "cfields", "reports", "settings", "system"):
-        raise HTTPException(status_code=400, detail=f"模块标识「{raw_key}」为系统保留字，请更换")
+    if raw_key in reserved_keys:
+        if explicit_key:
+            raise HTTPException(status_code=400, detail=f"模块标识「{raw_key}」为系统保留字，请更换")
+        raw_key = f"mod_{raw_key}"
     if query_one("SELECT id FROM ledger_modules WHERE module_key=%s", (raw_key,)):
-        raise HTTPException(status_code=400, detail=f"模块标识「{raw_key}」已存在")
+        if explicit_key:
+            raise HTTPException(status_code=400, detail=f"模块标识「{raw_key}」已存在")
+        raw_key = f"{raw_key}_{abs(hash(f'{name}_{raw_key}')) % 10000}"
 
     table_name = f"dyn_ledger_{raw_key}"
     q_table = quote_ident(table_name)
@@ -427,10 +442,12 @@ def api_create_module(body: ModuleCreateBody, user: Dict[str, Any] = Depends(req
         CREATE TABLE IF NOT EXISTS {q_table} (
             id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             asset_tag VARCHAR(128) NOT NULL UNIQUE,
+            serial_number VARCHAR(128) NOT NULL DEFAULT '',
             custom_fields_json LONGTEXT NULL,
             created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-            updated_by VARCHAR(100) NOT NULL DEFAULT ''
+            updated_by VARCHAR(100) NOT NULL DEFAULT '',
+            INDEX idx_dyn_sn (serial_number)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """
     )
@@ -440,7 +457,7 @@ def api_create_module(body: ModuleCreateBody, user: Dict[str, Any] = Depends(req
         "INSERT INTO ledger_modules (module_key, name, description, color, table_name, is_builtin, visible, sort_order) VALUES (%s, %s, %s, %s, %s, 0, 1, %s)",
         (raw_key, name, body.description.strip(), body.color.strip() or "#2563eb", table_name, next_order),
     )
-    write_log(mid, name, "新增台账模块", user["username"], scope="system", note=f"创建模块化台账 {name} ({raw_key})，数据表 {table_name}")
+    write_log(mid, name, "新增台账模块", user["username"], scope="system", note=f"创建模块化台账 {name} ({raw_key})，数据表 {table_name}（默认绑定固资号+SN双锚点）")
     return query_one("SELECT * FROM ledger_modules WHERE id=%s", (mid,))
 
 
@@ -471,7 +488,7 @@ def _reject_builtin_ledger(mod: Dict[str, Any], module_key: str) -> None:
         or module_key.strip() in ("asset", "gmp")
         or mod.get("table_name") in ("assets", "gmp_assets")
     ):
-        raise HTTPException(status_code=400, detail="内置核心台账（资产台账 / GMP 台账）请使用专用接口访问，禁止通过动态台账接口操作")
+        raise HTTPException(status_code=400, detail="专用表台账（资产台账 / GMP 台账）请使用专用接口访问，禁止通过动态台账接口操作")
 
 
 @router.delete("/api/modules/{module_key}")
@@ -480,10 +497,10 @@ def api_delete_module(module_key: str, user: Dict[str, Any] = Depends(require_ro
     table_name = mod["table_name"]
     if (
         bool(mod.get("is_builtin"))
-        or module_key.strip() in ("asset", "gmp")
-        or table_name in ("assets", "gmp_assets")
+        or module_key.strip() == "asset"
+        or table_name == "assets"
     ):
-        raise HTTPException(status_code=400, detail=f"「{mod['name']}」为系统内置核心台账模块，不允许删除")
+        raise HTTPException(status_code=400, detail=f"「{mod['name']}」为系统核心主资产台账，不允许删除")
     q_table = quote_ident(table_name)
     cnt = 0
     try:
@@ -567,12 +584,17 @@ def api_list_dyn_records(
     mod = _require_module(module_key)
     _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
+    has_sn = "serial_number" in set(existing_columns(mod["table_name"]))
     conds: List[str] = []
     params: List[Any] = []
     if q.strip():
         like = f"%{q.strip()}%"
-        conds.append("(asset_tag LIKE %s OR custom_fields_json LIKE %s)")
-        params.extend([like, like])
+        if has_sn:
+            conds.append("(asset_tag LIKE %s OR serial_number LIKE %s OR custom_fields_json LIKE %s)")
+            params.extend([like, like, like])
+        else:
+            conds.append("(asset_tag LIKE %s OR custom_fields_json LIKE %s)")
+            params.extend([like, like])
     where = ("WHERE " + " AND ".join(conds)) if conds else ""
     total_row = query_one(f"SELECT COUNT(*) AS cnt FROM {q_table} {where}", tuple(params) if params else None)
     total = int((total_row or {}).get("cnt") or 0)
@@ -583,8 +605,24 @@ def api_list_dyn_records(
     )
     for r in rows:
         _attach_custom_fields(r)
+        r.setdefault("serial_number", "")
     _attach_asset_anchors(rows)
     return {"total": total, "page": page, "page_size": page_size, "items": rows}
+
+
+def _auto_resolve_dyn_anchors(tag: str, sn: str) -> tuple:
+    """Resolve missing asset_tag <-> serial_number pair from master assets table if matched."""
+    t = str(tag or "").strip()
+    s = str(sn or "").strip()
+    if t and not s:
+        m = resolve_master_asset(asset_tag=t)
+        if m and m.get("serial_number"):
+            s = str(m["serial_number"]).strip()
+    elif not t and s:
+        m = resolve_master_asset(serial_number=s)
+        if m and m.get("asset_tag"):
+            t = str(m["asset_tag"]).strip()
+    return t, s
 
 
 @router.post("/api/ledgers/{module_key}/records")
@@ -592,19 +630,27 @@ def api_create_dyn_record(module_key: str, body: DynRecordBody, user: Dict[str, 
     mod = _require_module(module_key)
     _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
-    tag = body.asset_tag.strip()
+    has_sn = "serial_number" in set(existing_columns(mod["table_name"]))
+    tag, sn = _auto_resolve_dyn_anchors(body.asset_tag, body.serial_number)
     if not tag:
-        raise HTTPException(status_code=400, detail="编号 / 固资号不能为空")
+        raise HTTPException(status_code=400, detail="固资号 / 编号不能为空")
     if query_one(f"SELECT id FROM {q_table} WHERE asset_tag=%s", (tag,)):
         raise HTTPException(status_code=400, detail=f"编号 {tag} 已存在")
     cf_json = json.dumps(body.custom_fields or {}, ensure_ascii=False)
-    rid = execute(
-        f"INSERT INTO {q_table} (asset_tag, custom_fields_json, updated_by) VALUES (%s, %s, %s)",
-        (tag, cf_json, user["username"]),
-    )
-    write_log(rid, tag, f"{mod['name']}新增", user["username"], after_obj={"asset_tag": tag, "custom_fields": body.custom_fields}, scope=module_key)
+    if has_sn:
+        rid = execute(
+            f"INSERT INTO {q_table} (asset_tag, serial_number, custom_fields_json, updated_by) VALUES (%s, %s, %s, %s)",
+            (tag, sn, cf_json, user["username"]),
+        )
+    else:
+        rid = execute(
+            f"INSERT INTO {q_table} (asset_tag, custom_fields_json, updated_by) VALUES (%s, %s, %s)",
+            (tag, cf_json, user["username"]),
+        )
+    write_log(rid, tag, f"{mod['name']}新增", user["username"], after_obj={"asset_tag": tag, "serial_number": sn, "custom_fields": body.custom_fields}, scope=module_key)
     row = _attach_custom_fields(query_one(f"SELECT * FROM {q_table} WHERE id=%s", (rid,)))
     if row:
+        row.setdefault("serial_number", sn)
         _attach_asset_anchors([row])
     return row
 
@@ -614,27 +660,35 @@ def api_update_dyn_record(module_key: str, rid: int, body: DynRecordBody, user: 
     mod = _require_module(module_key)
     _reject_builtin_ledger(mod, module_key)
     q_table = quote_ident(mod["table_name"])
+    has_sn = "serial_number" in set(existing_columns(mod["table_name"]))
     old = _attach_custom_fields(query_one(f"SELECT * FROM {q_table} WHERE id=%s", (rid,)))
     if not old:
         raise HTTPException(status_code=404, detail="记录不存在")
     tag = body.asset_tag.strip()
+    sn = body.serial_number.strip()
     if not tag:
-        raise HTTPException(status_code=400, detail="编号 / 固资号不能为空")
+        raise HTTPException(status_code=400, detail="固资号 / 编号不能为空")
     dup = query_one(f"SELECT id FROM {q_table} WHERE asset_tag=%s AND id<>%s", (tag, rid))
     if dup:
         raise HTTPException(status_code=400, detail=f"编号 {tag} 已被其他记录使用")
     cf_json = json.dumps(body.custom_fields or {}, ensure_ascii=False)
-    execute(
-        f"UPDATE {q_table} SET asset_tag=%s, custom_fields_json=%s, updated_by=%s WHERE id=%s",
-        (tag, cf_json, user["username"], rid),
-    )
+    if has_sn:
+        execute(
+            f"UPDATE {q_table} SET asset_tag=%s, serial_number=%s, custom_fields_json=%s, updated_by=%s WHERE id=%s",
+            (tag, sn, cf_json, user["username"], rid),
+        )
+    else:
+        execute(
+            f"UPDATE {q_table} SET asset_tag=%s, custom_fields_json=%s, updated_by=%s WHERE id=%s",
+            (tag, cf_json, user["username"], rid),
+        )
     labels = _merged_labels(module_key)
-    labels["asset_tag"] = "编号 / 固资号"
-    after_data = {"asset_tag": tag, "custom_fields": body.custom_fields}
+    after_data = {"asset_tag": tag, "serial_number": sn, "custom_fields": body.custom_fields}
     changes = compute_diff(old, after_data, labels)
     write_log(rid, tag, f"{mod['name']}编辑", user["username"], before_obj=old, after_obj=after_data, scope=module_key, changes=changes)
     row = _attach_custom_fields(query_one(f"SELECT * FROM {q_table} WHERE id=%s", (rid,)))
     if row:
+        row.setdefault("serial_number", sn)
         _attach_asset_anchors([row])
     return row
 
@@ -681,6 +735,8 @@ def api_export_dyn_ledger(module_key: str, _: Dict[str, Any] = Depends(get_curre
                 row_out[c["label"]] = cf.get(c["field_key"], "")
             elif c["key"] == "asset_tag":
                 row_out[c["label"]] = r.get("asset_tag", "")
+            elif c["key"] == "serial_number":
+                row_out[c["label"]] = r.get("serial_number", "")
         data.append(row_out)
     headers = [c["label"] for c in vis_cols]
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -710,6 +766,8 @@ def api_dyn_ledger_template(module_key: str, user: Dict[str, Any] = Depends(get_
     for c in vis_cols:
         if c["key"] == "asset_tag":
             sample[c["label"]] = "SAMPLE-001"
+        elif c["key"] == "serial_number":
+            sample[c["label"]] = "PF3SAMPLE01"
         elif c.get("field_type") == "boolean":
             sample[c["label"]] = "是"
         elif c.get("field_type") == "date":
@@ -764,12 +822,16 @@ def api_import_dyn_ledger(
     df = df.fillna("")
 
     layout = api_get_layout(module_key, user)
+    has_sn = "serial_number" in set(existing_columns(mod["table_name"]))
     label_to_col = {}
-    primary_label = "编号 / 固资号"
+    primary_label = "固资号 / 编号"
+    sn_label = "序列号 (SN)"
     for c in layout:
         label_to_col[c["label"].strip()] = c
         if c["key"] == "asset_tag":
             primary_label = c["label"].strip()
+        elif c["key"] == "serial_number":
+            sn_label = c["label"].strip()
 
     def _cell(row_obj: Any, col_name: Any) -> str:
         val = row_obj[col_name]
@@ -777,21 +839,31 @@ def api_import_dyn_ledger(
             val = val.iloc[0] if len(val) else ""
         return str(val).strip()
 
+    tag_col_candidates = [primary_label, "固资号 / 编号", "编号 / 固资号", "固资号", "资产编号", "编号", "asset_tag"]
+    sn_col_candidates = [sn_label, "序列号 (SN)", "序列号(SN)", "序列号", "SN", "sn", "SN码", "serial_number"]
+    col_lower_map = {str(c).strip().lower(): c for c in df.columns}
+
+    def _pick_col(candidates: List[str]) -> Optional[Any]:
+        for cand in candidates:
+            if cand in df.columns:
+                return cand
+            found = col_lower_map.get(cand.strip().lower())
+            if found is not None:
+                return found
+        return None
+
+    tag_col = _pick_col(tag_col_candidates)
+    sn_col = _pick_col(sn_col_candidates)
+
     created = 0
     updated = 0
     errors: List[str] = []
     for idx, row in df.iterrows():
-        raw_tag = ""
-        if primary_label in df.columns:
-            raw_tag = _cell(row, primary_label)
-        elif "编号" in df.columns:
-            raw_tag = _cell(row, "编号")
-        elif "固资号" in df.columns:
-            raw_tag = _cell(row, "固资号")
-        elif "asset_tag" in df.columns:
-            raw_tag = _cell(row, "asset_tag")
+        raw_tag = _cell(row, tag_col) if tag_col is not None else ""
+        raw_sn = _cell(row, sn_col) if sn_col is not None else ""
+        raw_tag, raw_sn = _auto_resolve_dyn_anchors(raw_tag, raw_sn)
         if not raw_tag:
-            errors.append(f"第 {idx + 2} 行缺少「{primary_label}」")
+            errors.append(f"第 {idx + 2} 行缺少「{primary_label}」（且未通过 SN 匹配到主资产）")
             continue
         cf: Dict[str, Any] = {}
         for col_name in df.columns:
@@ -804,24 +876,38 @@ def api_import_dyn_ledger(
                 if val != "":
                     cf[meta["field_key"]] = val
         try:
-            existing = query_one(f"SELECT id, custom_fields_json FROM {q_table} WHERE asset_tag=%s", (raw_tag,))
+            sel_cols = "id, serial_number, custom_fields_json" if has_sn else "id, custom_fields_json"
+            existing = query_one(f"SELECT {sel_cols} FROM {q_table} WHERE asset_tag=%s", (raw_tag,))
             if existing:
                 try:
                     old_cf = json.loads(existing.get("custom_fields_json") or "{}")
                 except Exception:
                     old_cf = {}
                 old_cf.update(cf)
-                execute(
-                    f"UPDATE {q_table} SET custom_fields_json=%s, updated_by=%s WHERE id=%s",
-                    (json.dumps(old_cf, ensure_ascii=False), user["username"], existing["id"]),
-                )
+                if has_sn:
+                    next_sn = raw_sn or str(existing.get("serial_number") or "")
+                    execute(
+                        f"UPDATE {q_table} SET serial_number=%s, custom_fields_json=%s, updated_by=%s WHERE id=%s",
+                        (next_sn, json.dumps(old_cf, ensure_ascii=False), user["username"], existing["id"]),
+                    )
+                else:
+                    execute(
+                        f"UPDATE {q_table} SET custom_fields_json=%s, updated_by=%s WHERE id=%s",
+                        (json.dumps(old_cf, ensure_ascii=False), user["username"], existing["id"]),
+                    )
                 updated += 1
             else:
                 cf_json = json.dumps(cf, ensure_ascii=False)
-                execute(
-                    f"INSERT INTO {q_table} (asset_tag, custom_fields_json, updated_by) VALUES (%s, %s, %s)",
-                    (raw_tag, cf_json, user["username"]),
-                )
+                if has_sn:
+                    execute(
+                        f"INSERT INTO {q_table} (asset_tag, serial_number, custom_fields_json, updated_by) VALUES (%s, %s, %s, %s)",
+                        (raw_tag, raw_sn, cf_json, user["username"]),
+                    )
+                else:
+                    execute(
+                        f"INSERT INTO {q_table} (asset_tag, custom_fields_json, updated_by) VALUES (%s, %s, %s)",
+                        (raw_tag, cf_json, user["username"]),
+                    )
                 created += 1
         except Exception as exc:
             errors.append(f"第 {idx + 2} 行 ({raw_tag}): {exc}")

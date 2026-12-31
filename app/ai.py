@@ -30,6 +30,14 @@ WRITE_TOOLS = {
     "create_asset", "update_asset", "checkout_asset", "checkin_asset",
     "upsert_gmp_record", "upsert_ledger_record", "create_maintenance", "create_loan",
 }
+GMP_TOOLS = {"get_gmp_stats", "search_gmp_assets", "export_gmp_excel", "upsert_gmp_record"}
+
+
+def _is_gmp_enabled() -> bool:
+    try:
+        return bool(query_one("SELECT id FROM ledger_modules WHERE module_key='gmp' LIMIT 1")) and bool(existing_columns("gmp_assets"))
+    except Exception:
+        return False
 
 AI_TOOLS: List[Dict[str, Any]] = [
     {
@@ -201,6 +209,7 @@ AI_TOOLS: List[Dict[str, Any]] = [
                 "properties": {
                     "module_key": {"type": "string", "description": "台账模块标识"},
                     "asset_tag": {"type": "string", "description": "唯一编号 / 固资号"},
+                    "serial_number": {"type": "string", "description": "序列号 (SN，可选核心锚点)"},
                     "fields": {"type": "object", "description": "自定义字段键值（key 为字段标识，如 field_key）"},
                 },
                 "required": ["module_key", "asset_tag"],
@@ -350,6 +359,8 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
         return False, "缺少编号 / 固资号 (asset_tag)"
 
     if tool_name == "upsert_gmp_record":
+        if not _is_gmp_enabled():
+            return False, "当前系统未启用或已删除 GMP 台账模块"
         fields = args.get("fields") or {}
         if not isinstance(fields, dict):
             return False, "fields 必须为对象"
@@ -378,20 +389,29 @@ def _run_write_tool(tool_name: str, args: Dict[str, Any], operator: str) -> Tupl
         if bool(mod.get("is_builtin")) or mod_key in ("asset", "gmp") or mod.get("table_name") in ("assets", "gmp_assets"):
             return False, f"内置核心台账「{mod['name']}」禁止通过动态台账工具写入，请使用专用工具"
         q_table = quote_ident(mod["table_name"])
+        has_sn = "serial_number" in set(existing_columns(mod["table_name"]))
+        sn = str(args.get("serial_number") or "").strip()
         fields = args.get("fields") or {}
         if not isinstance(fields, dict):
             fields = {}
-        old = query_one(f"SELECT id, custom_fields_json FROM {q_table} WHERE asset_tag=%s", (tag,))
+        old = query_one(f"SELECT id, custom_fields_json{', serial_number' if has_sn else ''} FROM {q_table} WHERE asset_tag=%s", (tag,))
         if old:
             try:
                 cur_cf = json.loads(old.get("custom_fields_json") or "{}")
             except Exception:
                 cur_cf = {}
             cur_cf.update({k: str(v).strip() for k, v in fields.items()})
-            execute(f"UPDATE {q_table} SET custom_fields_json=%s, updated_by=%s WHERE id=%s", (json.dumps(cur_cf, ensure_ascii=False), operator, old["id"]))
+            if has_sn:
+                next_sn = sn or str(old.get("serial_number") or "")
+                execute(f"UPDATE {q_table} SET serial_number=%s, custom_fields_json=%s, updated_by=%s WHERE id=%s", (next_sn, json.dumps(cur_cf, ensure_ascii=False), operator, old["id"]))
+            else:
+                execute(f"UPDATE {q_table} SET custom_fields_json=%s, updated_by=%s WHERE id=%s", (json.dumps(cur_cf, ensure_ascii=False), operator, old["id"]))
             write_log(old["id"], tag, f"{mod['name']}编辑", operator, scope=mod_key, note="AI 助手更新")
             return True, f"已更新「{mod['name']}」记录 {tag}"
-        rid = execute(f"INSERT INTO {q_table} (asset_tag, custom_fields_json, updated_by) VALUES (%s, %s, %s)", (tag, json.dumps({k: str(v).strip() for k, v in fields.items()}, ensure_ascii=False), operator))
+        if has_sn:
+            rid = execute(f"INSERT INTO {q_table} (asset_tag, serial_number, custom_fields_json, updated_by) VALUES (%s, %s, %s, %s)", (tag, sn, json.dumps({k: str(v).strip() for k, v in fields.items()}, ensure_ascii=False), operator))
+        else:
+            rid = execute(f"INSERT INTO {q_table} (asset_tag, custom_fields_json, updated_by) VALUES (%s, %s, %s)", (tag, json.dumps({k: str(v).strip() for k, v in fields.items()}, ensure_ascii=False), operator))
         write_log(rid, tag, f"{mod['name']}新增", operator, scope=mod_key, note="AI 助手新增")
         return True, f"已新增「{mod['name']}」记录 {tag}"
 
@@ -536,7 +556,12 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
         raise ValueError("尚未配置模型名称，请点击「AI 设置」填写。")
     client = _make_client(cfg)
     can_write = user_role in WRITE_ALLOWED_ROLES
-    avail_tools = [t for t in AI_TOOLS if (can_write or t["function"]["name"] not in WRITE_TOOLS)]
+    gmp_on = _is_gmp_enabled()
+    avail_tools = [
+        t for t in AI_TOOLS
+        if (can_write or t["function"]["name"] not in WRITE_TOOLS)
+        and (gmp_on or t["function"]["name"] not in GMP_TOOLS)
+    ]
     sys_prompt = cfg.get("system_prompt", "")
     if not can_write:
         sys_prompt += "\n[当前用户无写入权限，仅允许查询、统计和导出报表，严禁调用任何写入工具。]"
@@ -613,9 +638,17 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                 out = json.dumps(rows, ensure_ascii=False, default=str)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "get_gmp_stats":
-                out = json.dumps(get_gmp_stats(), ensure_ascii=False)
+                if not _is_gmp_enabled():
+                    out = json.dumps({"error": "当前系统未启用或已删除 GMP 台账模块"}, ensure_ascii=False)
+                else:
+                    out = json.dumps(get_gmp_stats(), ensure_ascii=False)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "search_gmp_assets":
+                if not _is_gmp_enabled():
+                    out = json.dumps({"error": "当前系统未启用或已删除 GMP 台账模块"}, ensure_ascii=False)
+                    tool_logs.append({"tool": fn, "ok": True})
+                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": out})
+                    continue
                 active_cols = set(existing_columns("gmp_assets"))
                 conds = []
                 params = []
@@ -658,9 +691,12 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                 out = json.dumps(rows, ensure_ascii=False, default=str)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "export_gmp_excel":
-                res = export_gmp_excel()
-                downloads.append(res)
-                out = json.dumps(res, ensure_ascii=False)
+                if not _is_gmp_enabled():
+                    out = json.dumps({"error": "当前系统未启用或已删除 GMP 台账模块"}, ensure_ascii=False)
+                else:
+                    res = export_gmp_excel()
+                    downloads.append(res)
+                    out = json.dumps(res, ensure_ascii=False)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "list_business_ledgers":
                 mods = query_all("SELECT module_key, name, description, table_name FROM ledger_modules WHERE module_key<>'asset' ORDER BY sort_order ASC, id ASC")
@@ -682,12 +718,17 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                     out = json.dumps({"error": f"内置台账「{mod['name']}」请使用专用查询工具"}, ensure_ascii=False)
                 else:
                     q_tbl = quote_ident(mod["table_name"])
+                    has_sn = "serial_number" in set(existing_columns(mod["table_name"]))
+                    sel = "asset_tag, serial_number, custom_fields_json, updated_at" if has_sn else "asset_tag, custom_fields_json, updated_at"
                     kw = (args.get("keyword") or "").strip()
                     if kw:
                         like = f"%{kw}%"
-                        rows = query_all(f"SELECT asset_tag, custom_fields_json, updated_at FROM {q_tbl} WHERE asset_tag LIKE %s OR custom_fields_json LIKE %s ORDER BY id DESC LIMIT 30", (like, like))
+                        if has_sn:
+                            rows = query_all(f"SELECT {sel} FROM {q_tbl} WHERE asset_tag LIKE %s OR serial_number LIKE %s OR custom_fields_json LIKE %s ORDER BY id DESC LIMIT 30", (like, like, like))
+                        else:
+                            rows = query_all(f"SELECT {sel} FROM {q_tbl} WHERE asset_tag LIKE %s OR custom_fields_json LIKE %s ORDER BY id DESC LIMIT 30", (like, like))
                     else:
-                        rows = query_all(f"SELECT asset_tag, custom_fields_json, updated_at FROM {q_tbl} ORDER BY id DESC LIMIT 30")
+                        rows = query_all(f"SELECT {sel} FROM {q_tbl} ORDER BY id DESC LIMIT 30")
                     out = json.dumps(rows, ensure_ascii=False, default=str)
                 tool_logs.append({"tool": fn, "ok": True})
             elif fn == "export_ledger_excel":
@@ -702,19 +743,23 @@ async def run_chat(cfg: Dict[str, Any], history: List[Dict[str, str]], message: 
                     out = json.dumps({"error": f"内置台账「{mod['name']}」请使用专用导出工具"}, ensure_ascii=False)
                 else:
                     q_tbl = quote_ident(mod["table_name"])
+                    has_sn = "serial_number" in set(existing_columns(mod["table_name"]))
                     cf_defs = query_all("SELECT field_key, label FROM custom_field_defs WHERE scope=%s ORDER BY sort_order ASC, id ASC", (mod_key,))
-                    rows = query_all(f"SELECT asset_tag, custom_fields_json FROM {q_tbl} ORDER BY id DESC")
+                    sel = "asset_tag, serial_number, custom_fields_json" if has_sn else "asset_tag, custom_fields_json"
+                    rows = query_all(f"SELECT {sel} FROM {q_tbl} ORDER BY id DESC")
                     data = []
                     for r in rows:
                         try:
                             cf = json.loads(r.get("custom_fields_json") or "{}")
                         except Exception:
                             cf = {}
-                        row_out = {"编号 / 固资号": r["asset_tag"]}
+                        row_out = {"固资号 / 编号": r["asset_tag"]}
+                        if has_sn:
+                            row_out["序列号 (SN)"] = r.get("serial_number") or ""
                         for d in cf_defs:
                             row_out[d["label"]] = cf.get(d["field_key"], "")
                         data.append(row_out)
-                    headers = ["编号 / 固资号"] + [d["label"] for d in cf_defs]
+                    headers = ["固资号 / 编号"] + (["序列号 (SN)"] if has_sn else []) + [d["label"] for d in cf_defs]
                     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
                     safe_name = re.sub(r'[\\/:*?"<>|]+', '_', mod["name"])
                     filename = f"local-it_{safe_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"

@@ -83,6 +83,7 @@ def op_checkout_asset(asset_id: int, employee_name: str, department: str, note: 
     emp = str(employee_name or "").strip()
     if not emp:
         raise HTTPException(status_code=400, detail="领用人不能为空")
+    cols = set(existing_columns("assets"))
     with transaction() as cur:
         row = _cur_one(cur, "SELECT * FROM assets WHERE id=%s FOR UPDATE", (asset_id,))
         if not row:
@@ -91,11 +92,17 @@ def op_checkout_asset(asset_id: int, employee_name: str, department: str, note: 
             raise HTTPException(status_code=400, detail=f"当前资产状态为「{row.get('status')}」，仅「在库」设备可领用")
         if _has_open_loan(cur, row["asset_tag"]) or _has_open_maintenance(cur, row["asset_tag"]):
             raise HTTPException(status_code=400, detail=f"设备「{row['asset_tag']}」仍有未完结借用/维修单，无法领用")
-        dept = str(department or "").strip() or str(row.get("department") or "")
-        cur.execute(
-            "UPDATE assets SET status='已领用', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
-            (emp, dept, operator, asset_id),
-        )
+        if "department" in cols:
+            dept = str(department or "").strip() or str(row.get("department") or "")
+            cur.execute(
+                "UPDATE assets SET status='已领用', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
+                (emp, dept, operator, asset_id),
+            )
+        else:
+            cur.execute(
+                "UPDATE assets SET status='已领用', employee_name=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
+                (emp, operator, asset_id),
+            )
         write_log(asset_id, row["asset_tag"], "领用", operator, emp, note=str(note or "").strip(), cur=cur)
         return _cur_one(cur, "SELECT * FROM assets WHERE id=%s", (asset_id,)) or row
 
@@ -297,10 +304,17 @@ def op_create_loan(
             (tag, b_name, str(department or "").strip(), due, operator, str(note or "").strip()),
         )
         lid = cur.lastrowid
-        cur.execute(
-            "UPDATE assets SET status='借用中', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
-            (b_name, str(department or "").strip(), operator, asset["id"]),
-        )
+        cols = set(existing_columns("assets"))
+        if "department" in cols:
+            cur.execute(
+                "UPDATE assets SET status='借用中', employee_name=%s, department=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
+                (b_name, str(department or "").strip(), operator, asset["id"]),
+            )
+        else:
+            cur.execute(
+                "UPDATE assets SET status='借用中', employee_name=%s, last_checkout_at=NOW(), updated_by=%s WHERE id=%s",
+                (b_name, operator, asset["id"]),
+            )
         write_log(
             asset["id"],
             tag,
@@ -465,12 +479,12 @@ ASSET_LABELS = {
     "warranty_months": "保修(月)", "specs": "配置规格", "notes": "备注",
 }
 
-# Minimal 5-skeleton core architecture:
+# Minimal 4-skeleton core architecture:
 # - 2 cross-module anchor keys: asset_tag, serial_number
-# - 3 lifecycle flow-engine keys: status, employee_name, department
-# All other 10 descriptive columns and user-added custom fields are freely addable/deletable.
+# - 2 minimal lifecycle flow-engine keys: status, employee_name
+# All other descriptive columns (including department) and custom fields are freely addable/deletable.
 ASSET_ANCHOR_KEYS = frozenset({"asset_tag", "serial_number"})
-ASSET_ENGINE_KEYS = frozenset({"status", "employee_name", "department"})
+ASSET_ENGINE_KEYS = frozenset({"status", "employee_name"})
 ASSET_CORE_LOCKED_KEYS = ASSET_ANCHOR_KEYS | ASSET_ENGINE_KEYS
 
 
@@ -794,7 +808,12 @@ def _attach_asset_anchors(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _merged_labels(scope: str) -> Dict[str, str]:
-    labels = dict(ASSET_LABELS if scope == "asset" else GMP_LABELS)
+    if scope == "asset":
+        labels = dict(ASSET_LABELS)
+    elif scope == "gmp":
+        labels = dict(GMP_LABELS)
+    else:
+        labels = {"asset_tag": "固资号 / 编号", "serial_number": "序列号 (SN)"}
     for d in _get_cf_defs(scope):
         labels[d["field_key"]] = d["label"]
     return labels
@@ -897,7 +916,7 @@ def _default_layout_items(scope: str) -> List[Dict[str, Any]]:
             {"key": "model", "label": "型号", "group": "基础信息", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "text", "options": [], "categories": []},
             {"key": "status", "label": "状态", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "lock_role": "engine", "field_type": "select", "options": ["在库", "已领用", "借用中", "维修中", "已报废"], "categories": []},
             {"key": "employee_name", "label": "领用人", "group": "归属与位置", "is_custom": False, "visible": True, "locked": True, "lock_role": "engine", "field_type": "text", "options": [], "categories": []},
-            {"key": "department", "label": "所属部门", "group": "归属与位置", "is_custom": False, "visible": True, "locked": True, "lock_role": "engine", "field_type": "select", "options": ["IT部", "研发部", "生产部", "质量部", "行政部", "财务部"], "categories": []},
+            {"key": "department", "label": "所属部门", "group": "归属与位置", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "select", "options": ["IT部", "研发部", "生产部", "质量部", "行政部", "财务部"], "categories": []},
             {"key": "location", "label": "存放位置", "group": "归属与位置", "is_custom": False, "visible": True, "locked": False, "lock_role": "", "field_type": "select", "options": ["IT 仓库", "办公区", "机房", "实验室"], "categories": []},
             {"key": "purchase_date", "label": "采购日期", "group": "采购与维保", "is_custom": False, "visible": False, "locked": False, "lock_role": "", "field_type": "date", "options": [], "categories": []},
             {"key": "purchase_cost", "label": "采购金额", "group": "采购与维保", "is_custom": False, "visible": False, "locked": False, "lock_role": "", "field_type": "number", "options": [], "categories": []},
@@ -908,7 +927,8 @@ def _default_layout_items(scope: str) -> List[Dict[str, Any]]:
         base = [x for x in all_asset if x["key"] in existing_asset_cols]
     else:
         base = [
-            {"key": "asset_tag", "label": "编号 / 固资号", "group": "基础信息", "is_custom": False, "visible": True, "locked": True, "lock_role": "anchor", "field_type": "text", "options": [], "categories": []},
+            {"key": "asset_tag", "label": "固资号 / 编号", "group": "核心锚点", "is_custom": False, "visible": True, "locked": True, "lock_role": "anchor", "field_type": "text", "options": [], "categories": []},
+            {"key": "serial_number", "label": "序列号 (SN)", "group": "核心锚点", "is_custom": False, "visible": True, "locked": True, "lock_role": "anchor", "field_type": "text", "options": [], "categories": []},
         ]
     for d in _get_cf_defs(scope):
         base.append({
