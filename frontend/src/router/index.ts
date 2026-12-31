@@ -5,7 +5,6 @@ import DashboardView from '@/views/DashboardView.vue'
 import AssetsView from '@/views/AssetsView.vue'
 import GmpView from '@/views/GmpView.vue'
 import DynamicLedgerView from '@/views/DynamicLedgerView.vue'
-import OpsView from '@/views/OpsView.vue'
 import ModularConfigView from '@/views/ModularConfigView.vue'
 import SystemView from '@/views/SystemView.vue'
 

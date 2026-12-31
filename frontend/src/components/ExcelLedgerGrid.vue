@@ -244,12 +244,30 @@
     <datalist v-for="col in columns.filter((c) => c.options && c.options.length)" :key="`dl-${col.field}`" :id="`dl-${col.field}`">
       <option v-for="opt in col.options" :key="opt" :value="opt" />
     </datalist>
+
+    <!-- Real Server-Side Pagination Bar (Supports >200 Records on Desktop & Mobile) -->
+    <div v-if="showPagination && total > 0" class="grid-pager surface-card">
+      <span class="pager-info mono tnum">
+        第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页 · 共 {{ total }} 条
+      </span>
+      <n-pagination
+        :page="page"
+        :page-size="pageSize"
+        :item-count="total"
+        :page-sizes="[20, 50, 100, 200]"
+        :show-size-picker="!isMobile"
+        :page-slot="isMobile ? 5 : 7"
+        size="small"
+        @update:page="(p) => $emit('update:page', p)"
+        @update:page-size="(ps) => $emit('update:page-size', ps)"
+      />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { NButton, NInput, NSpin, useDialog, useMessage } from 'naive-ui'
+import { NButton, NInput, NPagination, NSpin, useDialog, useMessage } from 'naive-ui'
 import { useMobile } from '@/composables/useMobile'
 import { requestScan } from '@/composables/useScanner'
 
@@ -273,6 +291,10 @@ const props = withDefaults(
     rows: Record<string, any>[]
     columns: GridColumn[]
     total: number
+    page?: number
+    pageSize?: number
+    showPagination?: boolean
+    saveRow?: (row: Record<string, any>, fields: string[]) => Promise<void>
     loading?: boolean
     canWrite?: boolean
     canCreate?: boolean
@@ -282,6 +304,10 @@ const props = withDefaults(
     actionWidth?: number
   }>(),
   {
+    page: 1,
+    pageSize: 50,
+    showPagination: true,
+    saveRow: undefined,
     loading: false,
     canWrite: false,
     canCreate: true,
@@ -299,6 +325,8 @@ const emit = defineEmits<{
   (e: 'create'): void
   (e: 'cell-save', payload: { row: Record<string, any>; field: string; value: any }): void
   (e: 'batch-delete', ids: number[]): void
+  (e: 'update:page', page: number): void
+  (e: 'update:page-size', pageSize: number): void
 }>()
 
 const message = useMessage()
@@ -311,7 +339,7 @@ const searchRef = ref<any>(null)
 const keyword = ref('')
 const activeView = ref(props.savedViews?.[0]?.key || '')
 const selectedIds = ref<number[]>([])
-const focusedCell = ref<{ rowIndex: number; colIndex: number } | null>(null)
+const focusedCell = ref<{ row: any; rowIndex: number; colIndex: number } | null>(null)
 const frameHeight = ref(520)
 const mobileViewMode = ref<'cards' | 'table'>('cards')
 const expandedCards = reactive<Record<number | string, boolean>>({})
@@ -466,12 +494,12 @@ function syncSelection() {
   selectedIds.value = recs.map((r: any) => Number(r.id)).filter(Boolean)
 }
 
-function onCellClick({ rowIndex, column }: any) {
+function onCellClick({ row, rowIndex, column }: any) {
   const field = column?.field
   if (!field) return
   const colIndex = props.columns.findIndex((c) => c.field === field)
   if (colIndex >= 0) {
-    focusedCell.value = { rowIndex, colIndex }
+    focusedCell.value = { row, rowIndex, colIndex }
   }
 }
 
@@ -484,7 +512,7 @@ function onEditClosed({ row, column }: any) {
   }
 }
 
-function onClipboardPaste(e: ClipboardEvent) {
+async function onClipboardPaste(e: ClipboardEvent) {
   if (!props.canWrite || !focusedCell.value) return
   const tag = (document.activeElement?.tagName || '').toUpperCase()
   if (tag === 'INPUT' || tag === 'TEXTAREA') return
@@ -495,25 +523,78 @@ function onClipboardPaste(e: ClipboardEvent) {
   if (!lines.length) return
   e.preventDefault()
 
-  let updatedCount = 0
-  const { rowIndex: startR, colIndex: startC } = focusedCell.value
+  // Use visually sorted table rows instead of unsorted props.rows
+  const visibleRows: Record<string, any>[] =
+    tableRef.value?.getTableData?.()?.visibleData || props.rows
+  let startR = focusedCell.value.row
+    ? visibleRows.indexOf(focusedCell.value.row)
+    : focusedCell.value.rowIndex
+  if (startR < 0 && focusedCell.value.row?.id != null) {
+    startR = visibleRows.findIndex((r) => r.id === focusedCell.value?.row?.id)
+  }
+  if (startR < 0) startR = focusedCell.value.rowIndex
+  const startC = focusedCell.value.colIndex
+
+  // Aggregate changes per row first to eliminate concurrent PUT overwrites
+  const pendingRows: Array<{
+    row: Record<string, any>
+    changes: Array<{ field: string; oldVal: any; newVal: string }>
+  }> = []
+
   lines.forEach((line, dr) => {
     const cells = line.split('\t')
-    const targetRow = props.rows[startR + dr]
+    const targetRow = visibleRows[startR + dr]
     if (!targetRow) return
+    const rowChanges: Array<{ field: string; oldVal: any; newVal: string }> = []
     cells.forEach((val, dc) => {
       const col = props.columns[startC + dc]
       if (!col || col.editable === false || col.isRef) return
       const trimmed = val.trim()
-      if (String(targetRow[col.field] ?? '') !== trimmed) {
-        targetRow[col.field] = trimmed
-        emit('cell-save', { row: targetRow, field: col.field, value: trimmed })
-        updatedCount++
+      const oldVal = targetRow[col.field]
+      if (String(oldVal ?? '') !== trimmed) {
+        rowChanges.push({ field: col.field, oldVal, newVal: trimmed })
       }
     })
+    if (rowChanges.length) {
+      pendingRows.push({ row: targetRow, changes: rowChanges })
+    }
   })
-  if (updatedCount > 0) {
-    message.success(`已从剪贴板批量粘贴并提交 ${updatedCount} 个单元格`)
+
+  if (!pendingRows.length) return
+
+  let okCells = 0
+  let failedRows = 0
+  for (const item of pendingRows) {
+    for (const ch of item.changes) {
+      item.row[ch.field] = ch.newVal
+    }
+    if (props.saveRow) {
+      try {
+        await props.saveRow(
+          item.row,
+          item.changes.map((c) => c.field)
+        )
+        okCells += item.changes.length
+      } catch (err: any) {
+        // Roll back this row on failure
+        for (const ch of item.changes) {
+          item.row[ch.field] = ch.oldVal
+        }
+        failedRows += 1
+        message.error(`行 ${item.row.asset_tag || item.row.id || ''} 粘贴保存失败：${err?.message || '请求错误'}`)
+      }
+    } else {
+      for (const ch of item.changes) {
+        emit('cell-save', { row: item.row, field: ch.field, value: ch.newVal })
+      }
+      okCells += item.changes.length
+    }
+  }
+
+  if (failedRows === 0 && okCells > 0) {
+    message.success(`已按当前视图顺序粘贴并保存 ${pendingRows.length} 行（${okCells} 个单元格）`)
+  } else if (okCells > 0) {
+    message.warning(`部分保存成功：已保存 ${okCells} 个单元格，${failedRows} 行失败已自动回滚`)
   }
 }
 
@@ -880,6 +961,19 @@ onBeforeUnmount(() => {
 .ref-cell-empty {
   color: var(--muted);
   opacity: 0.65;
+}
+.grid-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  flex-shrink: 0;
+}
+.pager-info {
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 @media (max-width: 768px) {

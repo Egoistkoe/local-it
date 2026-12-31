@@ -309,7 +309,8 @@ const selectedAsset = computed(() => {
 async function searchAssets(kw = '') {
   assetSearching.value = true
   try {
-    const d = await api(`/api/assets?q=${encodeURIComponent(kw)}&page=1&page_size=50`)
+    const statusParam = props.mode === 'loans' ? '&status=%E5%9C%A8%E5%BA%93' : ''
+    const d = await api(`/api/assets?q=${encodeURIComponent(kw)}${statusParam}&page=1&page_size=50`)
     assetPool.value = d.items || []
   } catch (_) {
     // ignore
@@ -318,9 +319,29 @@ async function searchAssets(kw = '') {
   }
 }
 
+function getLocalTodayIso(): string {
+  const T = (globalThis as any).Temporal
+  if (T?.Now?.plainDateISO) {
+    return String(T.Now.plainDateISO())
+  }
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
 function isOverdue(row: any): boolean {
   if (row.status !== '借用中' || !row.expected_return_date) return false
-  return String(row.expected_return_date).slice(0, 10) < new Date().toISOString().slice(0, 10)
+  const due = String(row.expected_return_date).slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return false
+  const T = (globalThis as any).Temporal
+  if (T?.PlainDate?.from && T?.Now?.plainDateISO && T?.PlainDate?.compare) {
+    try {
+      return T.PlainDate.compare(T.PlainDate.from(due), T.Now.plainDateISO()) < 0
+    } catch (_) {}
+  }
+  return due < getLocalTodayIso()
 }
 
 const mtCols = [
@@ -427,30 +448,53 @@ function filterByTag(tag: string) {
 }
 
 async function submitCreate() {
-  submitting.value = true
-  try {
-    if (props.mode === 'maintenance') {
-      if (!mtForm.asset_tag.trim() || !mtForm.issue_desc.trim()) return msg.warning('请填写资产编号和故障描述')
+  if (props.mode === 'maintenance') {
+    if (!mtForm.asset_tag.trim() || !mtForm.issue_desc.trim()) {
+      msg.warning('请填写资产编号和故障描述')
+      return
+    }
+    const costRaw = String(mtForm.cost ?? '').trim()
+    const parsedCost = costRaw === '' ? 0 : Number(costRaw)
+    if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+      msg.warning('维修费用必须为非负有效数字')
+      return
+    }
+    submitting.value = true
+    try {
       await jsonPost('/api/maintenance', {
         asset_tag: mtForm.asset_tag.trim(),
         issue_desc: mtForm.issue_desc.trim(),
         vendor: mtForm.vendor.trim(),
-        cost: Number(mtForm.cost) || 0,
+        cost: parsedCost,
         status: mtForm.status,
         notes: mtForm.notes.trim(),
       })
       msg.success('已登记送修，资产状态已同步为「维修中」')
-    } else {
-      if (!loanForm.asset_tag.trim() || !loanForm.borrower.trim()) return msg.warning('请填写资产编号和借用人')
-      await jsonPost('/api/loans', {
-        asset_tag: loanForm.asset_tag.trim(),
-        borrower: loanForm.borrower.trim(),
-        department: loanForm.department.trim(),
-        expected_return_date: loanForm.expected_return_date.trim(),
-        note: loanForm.note.trim(),
-      })
-      msg.success('已登记借用，资产状态已同步为「借用中」')
+      showCreate.value = false
+      await load()
+      emit('changed')
+    } catch (e: any) {
+      msg.error(e.message)
+    } finally {
+      submitting.value = false
     }
+    return
+  }
+
+  if (!loanForm.asset_tag.trim() || !loanForm.borrower.trim()) {
+    msg.warning('请填写资产编号和借用人')
+    return
+  }
+  submitting.value = true
+  try {
+    await jsonPost('/api/loans', {
+      asset_tag: loanForm.asset_tag.trim(),
+      borrower: loanForm.borrower.trim(),
+      department: loanForm.department.trim(),
+      expected_return_date: loanForm.expected_return_date.trim(),
+      note: loanForm.note.trim(),
+    })
+    msg.success('已登记借用，资产状态已同步为「借用中」')
     showCreate.value = false
     await load()
     emit('changed')

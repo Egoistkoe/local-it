@@ -82,9 +82,26 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function logout() {
-    await jsonPost('/api/auth/logout', {})
+    try {
+      await jsonPost('/api/auth/logout', {})
+    } finally {
+      user.value = null
+      authChecked.value = true
+    }
+  }
+
+  function clearSession() {
     user.value = null
     authChecked.value = true
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('local-it:unauthorized', () => {
+      clearSession()
+      if (!window.location.hash.startsWith('#/login')) {
+        window.location.hash = '#/login'
+      }
+    })
   }
 
   applyTheme(theme.value)
@@ -104,5 +121,6 @@ export const useAppStore = defineStore('app', () => {
     loadModules,
     login,
     logout,
+    clearSession,
   }
 })

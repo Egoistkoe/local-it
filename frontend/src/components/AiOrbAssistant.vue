@@ -105,10 +105,32 @@
         <div v-for="(m, idx) in messages" :key="idx" class="ai-msg" :class="m.role">
           <div class="ai-bubble">
             <div class="ai-text">{{ m.content }}</div>
+            <div v-if="m.downloads && m.downloads.length" class="ai-dl-list">
+              <a
+                v-for="(dl, dIdx) in m.downloads"
+                :key="dl.filename || dIdx"
+                :href="resolveApiUrl(dl.url)"
+                :download="dl.filename || ''"
+                class="ai-dl-card"
+              >
+                <div class="ai-dl-head">
+                  <span class="ai-dl-title">{{ dl.title || dl.filename }}</span>
+                  <span class="ai-dl-cta mono">下载 ↓</span>
+                </div>
+                <div v-if="dl.filename" class="ai-dl-file mono">{{ dl.filename }}</div>
+                <div v-if="dl.summary" class="ai-dl-sum">{{ dl.summary }}</div>
+              </a>
+            </div>
             <div v-if="m.pending && m.pending.length" class="ai-confirm-list">
               <div v-for="act in m.pending" :key="act.action_id" class="ai-confirm-card">
-                <div class="ai-confirm-title">待确认写入操作：{{ act.summary || act.tool }}</div>
-                <div v-if="act.resolved" class="ai-confirm-done">{{ act.resolved }}</div>
+                <div class="ai-confirm-title">待确认写入操作：{{ formatActionTitle(act) }}</div>
+                <div v-if="formatActionArgs(act).length" class="ai-confirm-args">
+                  <div v-for="(kv, kIdx) in formatActionArgs(act)" :key="kIdx" class="ai-arg-row">
+                    <span class="ai-arg-k">{{ kv.label }}</span>
+                    <span class="ai-arg-v mono">{{ kv.value }}</span>
+                  </div>
+                </div>
+                <div v-if="act.resolved" class="ai-confirm-done" :class="{ err: act.failed }">{{ act.resolved }}</div>
                 <div v-else class="ai-confirm-btns">
                   <n-button size="tiny" type="primary" @click="confirmAction(act, true)">确认执行</n-button>
                   <n-button size="tiny" secondary @click="confirmAction(act, false)">取消</n-button>
@@ -141,11 +163,92 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { NButton, NInput, useMessage } from 'naive-ui'
 import { jsonPost } from '@/api/client'
+import { resolveApiUrl } from '@/utils/appRuntime'
+
+interface PendingAction {
+  action_id: string
+  tool_name?: string
+  tool?: string
+  summary?: string
+  arguments?: Record<string, any>
+  resolved?: string
+  failed?: boolean
+}
+
+interface DownloadItem {
+  title?: string
+  filename?: string
+  url: string
+  summary?: string
+}
 
 interface ChatMsg {
   role: 'user' | 'assistant'
   content: string
-  pending?: Array<{ action_id: string; tool?: string; summary?: string; resolved?: string }>
+  pending?: PendingAction[]
+  downloads?: DownloadItem[]
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  create_asset: '新增 IT 资产',
+  update_asset: '更新资产信息',
+  checkout_asset: '资产领用签出',
+  checkin_asset: '资产归还入库',
+  create_maintenance: '登记设备维修',
+  create_loan: '登记设备借用',
+  upsert_gmp_record: '新增 / 更新 GMP 记录',
+  upsert_ledger_record: '新增 / 更新业务台账记录',
+}
+
+const ARG_LABELS: Record<string, string> = {
+  asset_tag: '固资号 / 编号',
+  module_key: '台账模块',
+  employee_name: '领用人',
+  borrower: '借用人',
+  department: '部门',
+  location: '位置',
+  status: '目标状态',
+  serial_number: '序列号 (SN)',
+  category: '分类',
+  brand: '品牌',
+  model: '型号',
+  name: '资产名称',
+  issue_desc: '故障描述',
+  vendor: '服务商',
+  cost: '费用',
+  expected_return_date: '预计归还',
+  specs: '配置规格',
+  note: '备注',
+  notes: '备注',
+  fields: '变更字段',
+  custom_fields: '自定义字段',
+}
+
+function formatActionTitle(act: PendingAction): string {
+  if (act.summary) return act.summary
+  const tn = act.tool_name || act.tool || ''
+  return TOOL_LABELS[tn] ? `${TOOL_LABELS[tn]} (${tn})` : (tn || '写操作')
+}
+
+function formatActionArgs(act: PendingAction): Array<{ label: string; value: string }> {
+  const args = act.arguments
+  if (!args || typeof args !== 'object') return []
+  const out: Array<{ label: string; value: string }> = []
+  for (const [k, v] of Object.entries(args)) {
+    if (v === undefined || v === null || v === '') continue
+    const label = ARG_LABELS[k] || k
+    if (typeof v === 'object') {
+      const entries = Object.entries(v).filter(([, fv]) => fv !== undefined && fv !== null && fv !== '')
+      if (!entries.length) continue
+      out.push({
+        label,
+        value: entries.map(([fk, fv]) => `${ARG_LABELS[fk] || fk}=${fv}`).join('；'),
+      })
+    } else {
+      out.push({ label, value: String(v) })
+    }
+  }
+  return out
 }
 
 const RETICLE_CIRC = 2 * Math.PI * 32
@@ -401,16 +504,18 @@ async function sendAi() {
   const q = inputText.value.trim()
   if (!q || thinking.value) return
   inputText.value = ''
+  // Snapshot prior history BEFORE appending current user message so it isn't duplicated
+  const history = messages.value.slice(-10).map((m) => ({ role: m.role, content: m.content }))
   messages.value.push({ role: 'user', content: q })
   scrollMsgs()
   thinking.value = true
   try {
-    const history = messages.value.slice(-10).map((m) => ({ role: m.role, content: m.content }))
     const r = await jsonPost('/api/ai/chat', { message: q, history })
     messages.value.push({
       role: 'assistant',
       content: r.reply || r.message || '已处理完成。',
-      pending: r.pending_actions || [],
+      pending: Array.isArray(r.pending_actions) ? r.pending_actions : [],
+      downloads: Array.isArray(r.downloads) ? r.downloads : [],
     })
   } catch (e: any) {
     messages.value.push({ role: 'assistant', content: `调用失败：${e.message || '请先在系统设置中配置 AI 模型接口'}` })
@@ -420,12 +525,23 @@ async function sendAi() {
   }
 }
 
-async function confirmAction(act: { action_id: string; resolved?: string }, approve: boolean) {
+async function confirmAction(act: PendingAction, approve: boolean) {
   try {
     const r = await jsonPost('/api/ai/confirm', { action_id: act.action_id, approve })
-    act.resolved = approve ? (r.message || '已确认执行') : '已取消'
-    msg.success(act.resolved)
+    const text = r.result || r.message || (approve ? '已确认执行' : '已取消')
+    if (r.ok === false) {
+      act.failed = true
+      act.resolved = `执行失败：${text}`
+      msg.error(text)
+    } else {
+      act.failed = false
+      act.resolved = text
+      if (approve) msg.success(text)
+      else msg.info(text)
+    }
   } catch (e: any) {
+    act.failed = true
+    act.resolved = `执行失败：${e.message}`
     msg.error(e.message)
   }
 }
@@ -793,6 +909,82 @@ onBeforeUnmount(() => {
 .ai-confirm-done {
   font-size: 11.5px;
   color: var(--success);
+}
+.ai-confirm-done.err {
+  color: var(--danger);
+}
+.ai-confirm-args {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 7px;
+  padding: 6px 8px;
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border);
+  font-size: 11.5px;
+}
+.ai-arg-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-arg-k {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.ai-arg-v {
+  color: var(--ink);
+  text-align: right;
+  word-break: break-all;
+}
+.ai-dl-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-dl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--panel);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.ai-dl-card:hover {
+  border-color: var(--ef-yellow);
+  background: var(--bg-hover);
+}
+.ai-dl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-dl-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ai-dl-cta {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  background: var(--ef-yellow);
+  color: #141414;
+  flex-shrink: 0;
+}
+.ai-dl-file {
+  font-size: 10.5px;
+  color: var(--muted);
+  word-break: break-all;
+}
+.ai-dl-sum {
+  font-size: 11.5px;
+  color: var(--text-2);
 }
 
 .ai-input-bar {
