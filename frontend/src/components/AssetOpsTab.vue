@@ -8,7 +8,7 @@
           size="small"
           clearable
           :placeholder="mode === 'maintenance' ? '搜索资产号 / 故障 / 服务商...' : '搜索资产号 / 借用人 / 部门...'"
-          style="width: 240px"
+          class="ops-search-input"
           @keyup.enter="load"
           @clear="load"
         />
@@ -35,8 +35,64 @@
       </div>
     </div>
 
-    <!-- Table -->
-    <div class="ops-table-box surface-card">
+    <!-- Mobile Ops Card Stream (<= 768px) -->
+    <div v-if="isMobile" class="ops-mob-list">
+      <div v-if="!rows.length && !loading" class="surface-card ops-mob-empty">
+        暂无{{ mode === 'maintenance' ? '维修' : '借用' }}记录
+      </div>
+      <article v-for="r in rows" :key="r.id" class="surface-card ops-mob-card">
+        <header class="ops-mob-hd">
+          <span class="ops-mob-tag mono">{{ r.asset_tag || '—' }}</span>
+          <n-tag
+            size="small"
+            :type="
+              mode === 'maintenance'
+                ? (r.status === '已完成' ? 'success' : (r.status === '无法修复' ? 'error' : 'warning'))
+                : (r.status === '已归还' ? 'success' : (isOverdue(r) ? 'error' : 'info'))
+            "
+          >
+            {{ r.status }}
+          </n-tag>
+        </header>
+
+        <template v-if="mode === 'maintenance'">
+          <div class="ops-mob-main">{{ r.issue_desc || '无故障描述' }}</div>
+          <dl class="ops-mob-kv">
+            <div><dt>服务商</dt><dd>{{ r.vendor || '—' }}</dd></div>
+            <div><dt>费用</dt><dd class="mono tnum">¥{{ Number(r.cost || 0).toLocaleString('zh-CN') }}</dd></div>
+            <div><dt>登记人</dt><dd>{{ r.reported_by || '—' }}</dd></div>
+          </dl>
+          <footer v-if="store.canWrite || store.isAdmin" class="ops-mob-acts">
+            <n-button v-if="store.canWrite && (r.status === '维修中' || r.status === '待处理')" size="small" type="success" secondary @click="finishMt(r, '已完成')">完修入库</n-button>
+            <n-button v-if="store.canWrite && (r.status === '维修中' || r.status === '待处理')" size="small" type="error" secondary @click="finishMt(r, '无法修复')">转报废</n-button>
+            <n-button v-if="store.isAdmin" size="small" type="error" secondary @click="removeRow(r)">删除</n-button>
+          </footer>
+        </template>
+
+        <template v-else>
+          <div class="ops-mob-main">
+            借用人：<b>{{ r.borrower || '—' }}</b>
+            <span v-if="r.department" class="ops-mob-dept"> · {{ r.department }}</span>
+          </div>
+          <dl class="ops-mob-kv">
+            <div>
+              <dt>预计归还</dt>
+              <dd :class="{ 'ops-overdue': isOverdue(r) }" class="mono">
+                {{ String(r.expected_return_date || '').slice(0, 10) || '—' }}{{ isOverdue(r) ? ' (逾期)' : '' }}
+              </dd>
+            </div>
+            <div><dt>备注</dt><dd>{{ r.note || '—' }}</dd></div>
+          </dl>
+          <footer v-if="store.canWrite || store.isAdmin" class="ops-mob-acts">
+            <n-button v-if="store.canWrite && r.status === '借用中'" size="small" type="primary" secondary @click="returnLoan(r)">确认归还</n-button>
+            <n-button v-if="store.isAdmin" size="small" type="error" secondary @click="removeRow(r)">删除</n-button>
+          </footer>
+        </template>
+      </article>
+    </div>
+
+    <!-- Desktop Table -->
+    <div v-else class="ops-table-box surface-card">
       <n-data-table
         :columns="mode === 'maintenance' ? mtCols : loanCols"
         :data="rows"
@@ -48,7 +104,7 @@
     </div>
 
     <!-- Endfield Slide-Over Create Drawer -->
-    <n-drawer v-model:show="showCreate" :width="460" placement="right">
+    <n-drawer v-model:show="showCreate" :width="opsDrawerW" placement="right">
       <div class="ef-drawer-shell">
         <div class="ef-drawer-prism" />
         <header class="ef-drawer-head ef-stripes">
@@ -185,7 +241,11 @@
 import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NDataTable, NDrawer, NInput, NSelect, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
 import { api, apiDelete, jsonPost, jsonPut } from '@/api/client'
+import { useMobile } from '@/composables/useMobile'
 import { useAppStore } from '@/stores/app'
+
+const { isMobile, drawerWidth } = useMobile()
+const opsDrawerW = drawerWidth(460)
 
 const props = defineProps<{ mode: 'maintenance' | 'loans' }>()
 const emit = defineEmits<{ (e: 'changed'): void }>()
@@ -624,9 +684,88 @@ onMounted(load)
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 20px;
+  padding: 12px 20px max(12px, var(--ef-safe-bottom, 0px));
   border-top: 1px solid var(--border);
   background: var(--bg-subtle);
+}
+.ops-search-input {
+  width: 240px;
+}
+.ops-mob-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ops-mob-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+.ops-mob-card {
+  padding: 12px 13px;
+  border-left: 3px solid var(--ef-yellow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ops-mob-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ops-mob-tag {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.ops-mob-main {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.45;
+}
+.ops-mob-dept {
+  color: var(--muted);
+}
+.ops-mob-kv {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+.ops-mob-kv dt {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.ops-mob-kv dd {
+  margin: 1px 0 0;
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+.ops-overdue {
+  color: var(--danger) !important;
+  font-weight: 700;
+}
+.ops-mob-acts {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 768px) {
+  .ops-search-input {
+    width: 100%;
+    flex: 1;
+    min-width: 160px;
+  }
+  .ef-two {
+    grid-template-columns: 1fr;
+  }
 }
 .ef-btn-ghost {
   height: 32px;

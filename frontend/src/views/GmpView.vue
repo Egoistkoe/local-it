@@ -31,7 +31,7 @@
     </ExcelLedgerGrid>
 
     <!-- Endfield Weak-Anchor Create GMP Drawer -->
-    <n-drawer v-model:show="showCreate" :width="540" placement="right">
+    <n-drawer v-model:show="showCreate" :width="createDrawerW" placement="right">
       <div class="ef-drawer-shell">
         <div class="ef-drawer-prism" />
         <header class="ef-drawer-head ef-stripes">
@@ -63,6 +63,12 @@
                 @focus="() => { if (!anchorPool.length) searchAnchorAssets('') }"
                 @update:value="onPickAnchor"
               />
+              <button type="button" class="lookup-scan-btn" title="扫码填入固资号/SN" aria-label="扫码填入固资号或SN" @click="scanAnchorCode">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="square" aria-hidden="true">
+                  <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" />
+                  <path d="M7 12h10" />
+                </svg>
+              </button>
               <button type="button" class="lookup-btn" :disabled="lookingUp" @click="lookupMasterAsset(true)">
                 {{ lookingUp ? '查询中...' : '⚡ 自动带出' }}
               </button>
@@ -168,7 +174,22 @@ import { NButton, NDrawer, NInput, NSelect, useMessage } from 'naive-ui'
 import ExcelLedgerGrid, { type GridColumn } from '@/components/ExcelLedgerGrid.vue'
 import AssetAnchorDrawer from '@/components/AssetAnchorDrawer.vue'
 import { api, jsonPost, jsonPut } from '@/api/client'
+import { useMobile } from '@/composables/useMobile'
+import { requestScan } from '@/composables/useScanner'
 import { useAppStore } from '@/stores/app'
+
+const { drawerWidth } = useMobile()
+const createDrawerW = drawerWidth(540)
+
+async function scanAnchorCode() {
+  const code = await requestScan({
+    title: '扫码锚定主资产',
+    placeholder: '扫入固资号或 SN 自动带出主资产信息...',
+  })
+  if (!code) return
+  gmpForm.asset_tag = code
+  await lookupMasterAsset(true)
+}
 
 const store = useAppStore()
 const msg = useMessage()
@@ -666,13 +687,33 @@ onMounted(load)
   font-size: 11.5px;
   color: var(--muted);
 }
+.lookup-scan-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.lookup-scan-btn:hover { background: var(--ef-yellow); color: #141414; border-color: var(--ef-yellow); }
 .ef-drawer-foot {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 20px;
+  padding: 12px 20px max(12px, var(--ef-safe-bottom, 0px));
   border-top: 1px solid var(--border);
   background: var(--bg-subtle);
+}
+@media (max-width: 560px) {
+  .ef-two,
+  .ref-preview-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .ef-btn-ghost {
   height: 32px;
